@@ -271,11 +271,19 @@ def refresh(app):
 
 
 async def tick(app):
+    published = app['db'].total_changes
     while True:
         try:
             if app['interval']:
                 deliver(app['db'],roll(),app['interval'])
-            refresh(app)
+            signal = app['signal']
+            if app['db'].total_changes != published:
+                refresh(app)
+                published = app['db'].total_changes
+                signal['dirty'].set()
+            elif not app['redis'] or time.monotonic() >= signal.get('poll',0):
+                refresh(app)
+                signal['poll'] = time.monotonic()+.4
         except sqlite3.Error:
             logging.exception('Simulator retry')
         await asyncio.sleep(.08)
@@ -308,6 +316,7 @@ async def enrich(app):
                 db.execute('UPDATE balls SET line=? WHERE seq=? AND line IS NULL',(line,b['seq']))
                 if report:
                     db.execute('INSERT OR IGNORE INTO summaries VALUES(?,?)',(b['innings'],json.dumps(report)))
+            await asyncio.sleep(0)
         except Exception:
             logging.exception('Commentary retry')
             await asyncio.sleep(.5)
@@ -316,7 +325,13 @@ async def enrich(app):
 async def lifecycle(app):
     app['client'] = ClientSession()
     refresh(app)
-    tasks = [asyncio.create_task(fn(app)) for fn in (tick,enrich)]
+    tasks = [asyncio.create_task(tick(app))]
+    if app['worker']:
+        tasks.append(asyncio.create_task(enrich(app)))
+    if app['redis']:
+        from broker import publish, subscribe
+        tasks.append(asyncio.create_task(publish(app['redis'], app['signal']['dirty'], app['db'])))
+        tasks.append(asyncio.create_task(subscribe(app['redis'], app['signal'], lambda: refresh(app))))
     yield
     for task in tasks:
         task.cancel()
@@ -334,9 +349,10 @@ async def static(r):
     return web.FileResponse(ROOT/(r.match_info['asset'] or 'index.html'))
 
 
-def create(path='cricket.db',interval=2.3):
+def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
     app = web.Application(middlewares=[errors],client_max_size=16384)
-    app.update(db=connect(path),path=path,interval=interval,signal={},sockets=set(),
+    app.update(db=connect(path),path=path,interval=interval,signal=dict(dirty=asyncio.Event()),sockets=set(),
+               worker=worker,redis=redis_url,
                hash_slots=asyncio.Semaphore(4))
     app.add_routes(routes)
     app.cleanup_ctx.append(lifecycle)
@@ -345,4 +361,6 @@ def create(path='cricket.db',interval=2.3):
 
 
 if __name__ == '__main__':
-    web.run_app(create(os.getenv('DB','cricket.db')),port=int(os.getenv('PORT','8080')))
+    worker = os.getenv('WORKER','1')=='1'
+    app = create(os.getenv('DB','cricket.db'),2.3 if worker else 0,worker,os.getenv('REDIS_URL'))
+    web.run_app(app,port=int(os.getenv('PORT','8080')))

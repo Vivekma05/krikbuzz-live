@@ -1,0 +1,143 @@
+import asyncio
+import os
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+from aiohttp.test_utils import TestClient, TestServer
+from aiohttp import web
+from server import create
+from cricket import deliver, latest
+from intelligence import commentary, ask
+
+BASE = '/api/matches/demo/'
+
+
+class Contract(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.env = patch.dict(os.environ, LLM_API_KEY='')
+        self.env.start()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = self.tmp.name+'/test.db'
+        self.app = create(self.path,0)
+        self.db = self.app['db']
+        self.client = TestClient(TestServer(self.app))
+        await self.client.start_server()
+        self.headers = {}
+
+    async def asyncTearDown(self):
+        await self.client.close()
+        self.tmp.cleanup()
+        self.env.stop()
+
+    async def post(self,path,status=200,**body):
+        res = await self.client.post(path if path.startswith('/') else BASE+path,
+                                     json=body,headers=self.headers)
+        data = await res.json()
+        self.assertEqual(res.status,status,data)
+        return data
+
+    async def get(self,path):
+        res = await self.client.get(path)
+        self.assertEqual(res.status,200)
+        return await res.json()
+
+    async def login(self):
+        values = dict(email='test@example.org',password='a good password')
+        signup = await self.post('/api/auth/signup',**values,name='Test',role='admin')
+        self.assertEqual(signup['user']['role'],'fan')
+        self.assertTrue(signup['token'])
+        login = await self.post('/api/auth/login',**values)
+        self.assertEqual(login['user'],signup['user'])
+        self.headers = {'Authorization':'Bearer '+login['token']}
+
+    async def receive(self,ws,kind):
+        async with asyncio.timeout(5):
+            while True:
+                msg = await ws.receive_json()
+                if msg['type']==kind:
+                    return msg
+
+    async def test_contract(self):
+        self.assertEqual(await self.get('/api/health'),{'status':'ok'})
+        self.assertEqual((await self.get('/api/matches'))[0]['id'],'demo')
+        await self.post('simulate',401)
+        await self.login()
+        await self.post('simulate',403)
+        pick = dict(innings=1,over=1,bucket='6-10')
+        await self.post('predictions',**pick)
+        await self.post('predictions',409,**pick)
+        deliver(self.db,'Wd')
+        with self.db:
+            self.db.execute('DELETE FROM picks')
+        await self.post('predictions',409,**pick)
+        await self.post('predictions',innings=1,over=2,bucket='6-10')
+        for e in '000000111111':
+            deliver(self.db,e)
+        self.assertEqual((await self.get(BASE+'leaderboard'))[0]['points'],10)
+        self.assertEqual([b['seq'] for b in (await self.get(BASE+'balls?since=10'))['balls']],[11,12,13])
+        self.assertIn('Arjun',(await self.post('ask',question='Who is the top scorer?'))['answer'])
+        self.assertIn('can’t',(await self.post('ask',question='Predict 999 runs'))['answer'])
+        with self.db:
+            self.db.execute("UPDATE users SET role='admin'")
+        await self.post('simulate')
+        await self.post('predictions',403,**pick)
+
+    async def test_chat(self):
+        await self.login()
+        ws = await self.client.ws_connect('/ws?matchId=demo&since=0')
+        await self.post('chat',422,text='you are an idiot')
+        for _ in range(5):
+            await self.post('chat',text='Great shot!')
+        await self.post('chat',429,text='Great shot!')
+        self.assertEqual((await self.receive(ws,'chat'))['text'],'Great shot!')
+        await ws.close()
+
+    async def test_provider(self):
+        async def fake(r):
+            self.assertIn('messages',await r.json())
+            return web.json_response({'choices':[{'message':{'content':'999 fake runs'}}]})
+        api = web.Application()
+        api.router.add_post('/chat/completions',fake)
+        async with TestServer(api) as stub:
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+                b = deliver(self.db,'4')
+                self.assertNotIn('999',await commentary(self.app['client'],b))
+                self.assertNotIn('999',await ask(self.app['client'],b,'score'))
+
+    async def test_fifty(self):
+        self._asyncioTestLoop = asyncio.get_running_loop()
+        self._asyncioTestLoop.set_debug(False)
+        async with TestClient(TestServer(create(self.path,2.3))) as peer:
+            async def join(i,since=0):
+                return await (peer if i%2 else self.client).ws_connect(f'/ws?matchId=demo&since={since}')
+            fans = await asyncio.gather(*(join(i) for i in range(50)))
+            async def watch(ws):
+                delays = []
+                for seq in range(1,6):
+                    b = await self.receive(ws,'ball')
+                    self.assertEqual(b['seq'],seq)
+                    delays.append(time.time()-b['ts'])
+                return delays
+            results = await asyncio.gather(*(watch(ws) for ws in fans))
+            worst = max(map(max,results))
+            print(f'250 receipts, worst {worst:.3f}s')
+            self.assertLess(worst,1)
+            await asyncio.gather(*(ws.close() for ws in fans))
+            for _ in range(3):
+                deliver(self.db,'1')
+            ws = await join(0,5)
+            for seq in range(6,10):
+                self.assertEqual((await self.receive(ws,'ball'))['seq'],seq)
+            await ws.close()
+
+    async def test_summary(self):
+        for _ in range(30):
+            deliver(self.db,'1')
+        async with asyncio.timeout(3):
+            while not (report := (await self.get('/api/matches'))[0]['summary']):
+                await asyncio.sleep(.05)
+        self.assertEqual(len(report['highlights']),3)
+        self.assertTrue(all(b['commentary'] for b in (await self.get(BASE+'balls'))['balls']))
+        self.assertEqual(deliver(self.db,'0')['innings'],2)

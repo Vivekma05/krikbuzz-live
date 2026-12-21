@@ -5,10 +5,21 @@ import sqlite3
 import time
 from urllib.parse import urlsplit
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, ClientTimeout
 
 LOG = logging.getLogger('krikbuzz.provider')
 TASKS = ('commentary', 'summary', 'ask', 'moderation')
+MAX_ASK_SECONDS = 12
+
+
+def request_timeout(task):
+    seconds = 1.6
+    if task == 'ask':
+        seconds = float(os.getenv('LLM_ASK_TIMEOUT_SECONDS', '10'))
+        if not 2 <= seconds <= MAX_ASK_SECONDS:
+            raise ValueError('Invalid Ask timeout')
+    # Disable aiohttp's whole-second rounding for longer requests.
+    return ClientTimeout(total=seconds, ceil_threshold=MAX_ASK_SECONDS + 1)
 
 
 class Provider:
@@ -50,6 +61,7 @@ class Provider:
         try:
             limit = int(os.getenv('LLM_CALL_LIMIT', '0'))
             rpm = int(os.getenv('LLM_RPM', '40'))
+            timeout = request_timeout(task)
             url = os.getenv('LLM_BASE_URL', 'https://api.openai.com/v1').rstrip('/')
             parts = urlsplit(url)
             loopback = parts.scheme == 'http' and parts.hostname in ('127.0.0.1', '::1')
@@ -80,7 +92,7 @@ class Provider:
                     messages=[dict(role='system', content=prompt), dict(role='user', content=content)])
         result, outcome = default, 'invalid'
         try:
-            async with self.http.post(url+'/chat/completions', timeout=1.6, allow_redirects=False,
+            async with self.http.post(url+'/chat/completions', timeout=timeout, allow_redirects=False,
                                       headers={'Authorization': 'Bearer '+key}, json=body) as response:
                 if response.status != 200:
                     outcome = f'http_{response.status}'

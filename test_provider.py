@@ -10,7 +10,7 @@ from aiohttp.test_utils import TestServer
 
 from cricket import advance, connect
 from intelligence import ask, commentary, summary, abusive, phrases
-from provider import Provider
+from provider import Provider, request_timeout
 
 
 class Limits(unittest.IsolatedAsyncioTestCase):
@@ -18,10 +18,13 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         self.requests = []
         self.answer = 'Four for Arjun!'
         self.status = 200
+        self.delay = 0
 
         async def fake(request):
             self.requests.append(await request.json())
-            return web.json_response({'choices':[{'message':{'content':self.answer}}]},
+            answer = self.answer
+            await asyncio.sleep(self.delay)
+            return web.json_response({'choices':[{'message':{'content':answer}}]},
                                      status=self.status)
 
         api = web.Application()
@@ -37,6 +40,37 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         self.client = Provider(self.db)
         self.addAsyncCleanup(self.client.close)
         self.ball = advance({}, '4')
+
+    async def test_ask_timeout_configuration(self):
+        os.environ.pop('LLM_ASK_TIMEOUT_SECONDS', None)
+        self.assertEqual(request_timeout('ask').total, 10)
+        for seconds in ('2', '8.5', '12'):
+            os.environ['LLM_ASK_TIMEOUT_SECONDS'] = seconds
+            timeout = request_timeout('ask')
+            self.assertEqual(timeout.total, float(seconds))
+            self.assertGreater(timeout.ceil_threshold, timeout.total)
+        for invalid in ('', 'bad', 'nan', 'inf', '-1', '0', '1.6', '12.1'):
+            os.environ['LLM_ASK_TIMEOUT_SECONDS'] = invalid
+            self.assertEqual(await ask(self.client, self.ball, 'top scorer'),
+                             'Arjun leads with 4 runs.')
+        self.assertEqual(self.requests, [])
+        self.assertEqual(self.db.execute('SELECT count(*) FROM provider_calls').fetchone()[0], 0)
+        for task in ('commentary', 'summary', 'moderation'):
+            self.assertEqual(request_timeout(task).total, 1.6)
+
+    async def test_ask_timeout_and_invalid_answer_consume_slots(self):
+        os.environ.update(LLM_ASK_TIMEOUT_SECONDS='2', LLM_CALL_LIMIT='2')
+        self.answer = 'Current innings: Arjun leads with 4 runs.'
+        self.delay = 2.5
+        expected = 'Arjun leads with 4 runs.'
+        self.assertEqual(await ask(self.client, self.ball, 'top scorer'), expected)
+        self.delay = 0
+        self.answer = 'Arjun leads with 999 runs.'
+        self.assertEqual(await ask(self.client, self.ball, 'top scorer'), expected)
+        self.assertEqual(await ask(self.client, self.ball, 'top scorer'), expected)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual([r[0] for r in self.db.execute('SELECT outcome FROM provider_calls ORDER BY id')],
+                         ['timeout', 'invalid'])
 
     async def test_disabled_by_default_and_invalid_limits(self):
         del os.environ['LLM_CALL_LIMIT']

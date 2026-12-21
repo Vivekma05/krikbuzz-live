@@ -180,6 +180,39 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(msg['text'],'Four for Arjun!')
                 await ws.close()
 
+    async def test_slow_ask_keeps_snapshot_while_balls_stream(self):
+        started = asyncio.Event()
+        answer = 'Current innings: Arjun leads with 4 runs.'
+
+        async def slow(request):
+            await request.json()
+            started.set()
+            await asyncio.sleep(2)
+            return web.json_response({'choices':[{'message':{'content':answer}}]})
+
+        api = web.Application()
+        api.router.add_post('/chat/completions', slow)
+        async with TestServer(api) as stub:
+            os.environ.update(LLM_API_KEY='test', LLM_CALL_LIMIT='1', LLM_TASKS='ask',
+                              LLM_BASE_URL=str(stub.make_url('/')))
+            os.environ.pop('LLM_ASK_TIMEOUT_SECONDS', None)
+            deliver(self.db, '4')
+            ws = await self.client.ws_connect('/ws?matchId=demo&since=1')
+            async with asyncio.TaskGroup() as tasks:
+                question = tasks.create_task(self.post('ask', question='Who is the top scorer?'))
+                await asyncio.wait_for(started.wait(), 2)
+                async with asyncio.timeout(1):
+                    for seq in (2, 3):
+                        deliver(self.db, '6')
+                        self.assertEqual((await self.receive(ws, 'ball'))['seq'], seq)
+                self.assertFalse(question.done())
+            await ws.close()
+            self.assertEqual(question.result(), {'answer':answer})
+            self.assertEqual(await self.post('ask', question='Who is the top scorer?'),
+                             {'answer':'Arjun leads with 16 runs.'})
+            self.assertEqual([r[0] for r in self.db.execute('SELECT outcome FROM provider_calls')],
+                             ['accepted'])
+
     async def test_race_and_live_board(self):
         await self.login()
         ws = await self.client.ws_connect('/ws?matchId=demo&since=0')

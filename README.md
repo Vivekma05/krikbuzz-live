@@ -39,9 +39,12 @@ Signup always assigns fan. The API checks current roles in SQLite on each protec
 | LLM_CALL_LIMIT | 0 disables all remote calls. Positive values cap lifetime attempts per database |
 | LLM_RPM | 40 attempts in a rolling 60 seconds |
 | LLM_TASKS | commentary,summary,ask,moderation |
+| LLM_ASK_TIMEOUT_SECONDS | 10 by default. Accepts 2 to 12 seconds inclusive, including decimals |
 | LLM_STRICT_MODERATION | 0 uses local classification if the provider is unavailable. 1 requires a provider verdict |
 
-Supply the API key through the environment or secret manager. No dotenv loader. Enabling it sends ball data, eligible questions and chat text to the selected provider. Each attempt has a 1.6 second timeout and requests at most 48 output tokens. All tasks share the same persistent cap. The simulator can exhaust a small cap within minutes. Public deployment needs additional request quotas, monitoring, TLS, backups and a supervised worker.
+Supply the API key through the environment or secret manager. No dotenv loader. Enabling it sends ball data, eligible questions and chat text to the selected provider. Each attempt requests at most 48 output tokens. All tasks share the same persistent cap. The simulator can exhaust a small cap within minutes. Public deployment needs additional request quotas, monitoring, TLS, backups and a supervised worker.
+
+Ask uses the score snapshot taken when the question arrives. Its provider deadline covers connection through reading the response. Live balls continue during the wait, so the answer may describe an earlier delivery. An invalid timeout setting skips Ask dispatch without consuming a slot. Timeouts and unapproved answers consume a slot and return the original computed fact without retrying. Commentary, summary and moderation each retain a 1.6-second provider deadline.
 
 ## HTTP and WebSocket
 

@@ -9,7 +9,8 @@ import sqlite3
 import time
 from pathlib import Path
 
-from aiohttp import web, ClientSession
+from aiohttp import web
+from provider import Provider, LOG as provider_log
 from cricket import BUCKETS, connect, latest, deliver, target
 from hosting import database_path, listener
 from intelligence import abusive, ask, commentary, summary
@@ -205,18 +206,25 @@ async def my_pick(r):
     return reply(dict(bucket=row[0] if row else None))
 
 
+def check_chat_quota(db, uid, now):
+    count = db.execute('SELECT count(*) FROM chat WHERE uid=? AND ts>?',
+                       (uid,now-10)).fetchone()[0]
+    check(count<5,429,'Five messages per 10 seconds. Try again shortly.')
+
+
 @routes.post('/api/matches/demo/chat')
 async def chat(r):
     uid = identity(r)['id']
     text = field(r,'text')
-    check(not await abusive(r.app[CLIENT],text),422,'Please keep chat respectful')
     db = r.app[DB]
+    check_chat_quota(db, uid, time.time())
+    blocked = await abusive(r.app[CLIENT],text)
+    check(blocked is not None,503,'Moderation unavailable. Please try again later.')
+    check(not blocked,422,'Please keep chat respectful')
     with db:
         db.execute('BEGIN IMMEDIATE')
         now = time.time()
-        count = db.execute('SELECT count(*) FROM chat WHERE uid=? AND ts>?',
-                           (uid,now-10)).fetchone()[0]
-        check(count<5,429,'Five messages per 10 seconds. Try again shortly.')
+        check_chat_quota(db, uid, now)
         cid = db.execute('INSERT INTO chat VALUES(NULL,?,?,?)',(uid,text,now)).lastrowid
     return reply(dict(id=cid,text=text))
 
@@ -355,7 +363,7 @@ async def enrich(app):
 
 
 async def lifecycle(app):
-    app[CLIENT] = ClientSession()
+    app[CLIENT] = Provider(app[DB])
     refresh(app)
     tasks = [asyncio.create_task(tick(app))]
     if app[WORKER]:
@@ -398,6 +406,8 @@ def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.WARNING)
+    provider_log.setLevel(logging.INFO)
     worker = os.getenv('WORKER','1')=='1'
     host, port = listener()
     app = create(database_path(),2.3 if worker else 0,worker,os.getenv('REDIS_URL'))

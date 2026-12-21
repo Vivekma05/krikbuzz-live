@@ -25,6 +25,10 @@ def connect(path):
     CREATE INDEX IF NOT EXISTS target ON picks(innings,over);
     CREATE TABLE IF NOT EXISTS chat(id INTEGER PRIMARY KEY,uid INTEGER,text TEXT,ts REAL);
     CREATE INDEX IF NOT EXISTS recent ON chat(uid,ts);
+    CREATE TABLE IF NOT EXISTS provider_calls(
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL NOT NULL, task TEXT NOT NULL,
+        seq INTEGER, outcome TEXT NOT NULL DEFAULT 'reserved');
+    CREATE INDEX IF NOT EXISTS provider_time ON provider_calls(ts);
     CREATE TABLE IF NOT EXISTS summaries(innings INTEGER PRIMARY KEY,data TEXT);
     """)
     return db

@@ -16,7 +16,8 @@ BASE = '/api/matches/demo/'
 
 class Contract(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.env = patch.dict(os.environ, LLM_API_KEY='')
+        self.env = patch.dict(os.environ, LLM_API_KEY='', LLM_CALL_LIMIT='0', LLM_RPM='40',
+                              LLM_STRICT_MODERATION='0', LLM_TASKS='ask,commentary,summary,moderation')
         self.env.start()
         self.tmp = tempfile.TemporaryDirectory()
         self.path = self.tmp.name+'/test.db'
@@ -101,7 +102,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         api = web.Application()
         api.router.add_post('/chat/completions',fake)
         async with TestServer(api) as stub:
-            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_CALL_LIMIT='10',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
                 b = deliver(self.db,'4')
                 self.assertNotIn('999',await commentary(self.app[CLIENT],b))
                 self.assertNotIn('999',await ask(self.app[CLIENT],b,'score'))
@@ -164,7 +165,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         api = web.Application()
         api.router.add_post('/chat/completions',slow)
         async with TestServer(api) as stub:
-            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_CALL_LIMIT='10',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
                 ws = await self.client.ws_connect('/ws?matchId=demo&since=0')
                 try:
                     deliver(self.db,'4')
@@ -210,7 +211,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         api.router.add_post('/chat/completions',reject)
         await self.login()
         async with TestServer(api) as stub:
-            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_CALL_LIMIT='10',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
                 await self.post('chat',422,text='Great shot!')
         self.assertEqual(self.db.execute('SELECT count(*) FROM chat').fetchone()[0],0)
 
@@ -244,3 +245,10 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.receive(ws,'ball'))['seq'],seq)
         self.assertEqual((await self.get(BASE+'leaderboard'))[0]['points'],20)
         await ws.close()
+
+    async def test_strict_moderation_fails_closed(self):
+        await self.login()
+        with patch.dict(os.environ, LLM_STRICT_MODERATION='1'):
+            await self.post('chat',503,text='Great shot!')
+            await self.post('chat',422,text='you are an idiot')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM chat').fetchone()[0],0)

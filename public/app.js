@@ -221,3 +221,46 @@ render()
 account()
 paintPick()
 connect()
+
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then(()=>{
+    if (!('Notification' in window)) return
+    const alerts = $('#alerts')
+    alerts.hidden = false
+    function label() {
+      alerts.textContent = localStorage.alerts==='yes' ? 'Alerts on' : 'Wicket alerts'
+    }
+    label()
+    alerts.onclick = async ()=>{
+      if (localStorage.alerts==='yes') localStorage.alerts = 'no'
+      else if (await Notification.requestPermission()==='granted') localStorage.alerts = 'yes'
+      else fail(Error('Notifications are disabled in this browser.'))
+      label()
+    }
+  }).catch(fail)
+}
+async function notify(ball) {
+  const reg = await navigator.serviceWorker.ready
+  await reg.showNotification('Wicket! '+ball.batter+' is out', {
+    body:ball.team+' '+ball.total+'/'+ball.wickets, icon:'/icon.svg',tag:'wicket-'+ball.seq
+  })
+}
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
+if (Recognition) {
+  const voice = $('#voice')
+  voice.hidden = false
+  voice.onclick = ()=>{
+    const mic = new Recognition()
+    mic.lang = 'en-IN'
+    mic.onresult = event=>{
+      $('#ask input').value = event.results[0][0].transcript
+      $('#ask').requestSubmit()
+    }
+    mic.onerror = ()=>fail(Error('Voice unavailable. Type your question instead.'))
+    mic.onend = ()=>{ voice.disabled=false; voice.textContent='Voice' }
+    mic.start()
+    voice.disabled=true
+    voice.textContent='Listening…'
+  }
+}

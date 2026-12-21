@@ -11,6 +11,7 @@ from pathlib import Path
 
 from aiohttp import web, ClientSession
 from cricket import BUCKETS, connect, latest, deliver, target
+from hosting import database_path, listener
 from intelligence import abusive, ask, commentary, summary
 
 DB = web.AppKey('db')
@@ -88,7 +89,17 @@ async def logout(r):
 
 @routes.get('/api/health')
 async def health(r):
-    return reply({'status':'ok'})
+    # A listening web process with a stalled simulator cannot serve the demo.
+    try:
+        last = latest(r.app[DB])
+    except sqlite3.Error:
+        raise Problem(503, 'Database unavailable')
+    now = time.time()
+    if r.app[INTERVAL] and now - last.get('ts', 0) > max(10, 3*r.app[INTERVAL]):
+        raise Problem(503, 'Waiting for simulator')
+    return reply({'status':'ok'}, headers={
+        'Cache-Control': 'no-store', 'X-Krikbuzz-Time': f'{now:.6f}'
+    })
 
 
 @routes.post('/api/auth/{action:signup|login}')
@@ -388,5 +399,6 @@ def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
 
 if __name__ == '__main__':
     worker = os.getenv('WORKER','1')=='1'
-    app = create(os.getenv('DB','cricket.db'),2.3 if worker else 0,worker,os.getenv('REDIS_URL'))
-    web.run_app(app,host=os.getenv('HOST','127.0.0.1'),port=int(os.getenv('PORT','3000')))
+    host, port = listener()
+    app = create(database_path(),2.3 if worker else 0,worker,os.getenv('REDIS_URL'))
+    web.run_app(app, host=host, port=port)

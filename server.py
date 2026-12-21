@@ -204,3 +204,145 @@ def roll():
 async def simulate(r):
     identity(r,'admin')
     return reply(deliver(r.app['db'],roll()))
+
+
+async def stream(ws,app,cursor):
+    """One writer per connection. Drain the log before waiting for new commits."""
+    db = app['db']
+    chat_id = max(0,db.execute('SELECT coalesce(max(id),0) FROM chat').fetchone()[0]-40)
+    pending = set()
+    revision = None
+    while not ws.closed:
+        if revision == app['signal'].get('revision'):
+            await asyncio.sleep(.06)
+            continue
+        revision = app['signal']['revision']
+        while True:
+            batch = history(db,cursor,True)
+            for b in batch:
+                await ws.send_json(b)
+                cursor = b['seq']
+                if not b['commentary']:
+                    pending.add(cursor)
+            if len(batch)<128:
+                break
+            await asyncio.sleep(0)
+        for seq in tuple(pending):
+            line = db.execute('SELECT line FROM balls WHERE seq=?',(seq,)).fetchone()[0]
+            if line:
+                await ws.send_json(dict(type='commentary',seq=seq,text=line))
+                pending.remove(seq)
+        rows = db.execute("""SELECT chat.id,name,text,ts FROM chat JOIN users ON users.id=uid
+                             WHERE chat.id>? ORDER BY chat.id""",(chat_id,)).fetchall()
+        for row in rows:
+            await ws.send_json(dict(type='chat',**dict(row)))
+            chat_id = row['id']
+        await ws.send_str(app['signal']['snapshot'])
+
+
+@routes.get('/ws')
+async def socket(r):
+    check(r.query.get('matchId')=='demo',404,'Unknown match')
+    cursor = since(r)
+    ws = web.WebSocketResponse(heartbeat=20,max_msg_size=1024)
+    await ws.prepare(r)
+    r.app['sockets'].add(ws)
+    writer = asyncio.create_task(stream(ws,r.app,cursor))
+    try:
+        reader = asyncio.create_task(ws.receive())
+        await asyncio.wait([writer,reader],return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        writer.cancel()
+        reader.cancel()
+        results = await asyncio.gather(writer,reader,return_exceptions=True)
+        if isinstance(results[0],Exception):
+            logging.warning('Stream ended: %s',results[0])
+        r.app['sockets'].discard(ws)
+        await ws.close()
+    return ws
+
+
+def refresh(app):
+    db = app['db']
+    version = (db.total_changes, db.execute('PRAGMA data_version').fetchone()[0])
+    if version != app['signal'].get('revision'):
+        app['signal'].update(revision=version,snapshot=json.dumps(dict(
+            type='state',leaderboard=board(db),**state(db))))
+
+
+async def tick(app):
+    while True:
+        try:
+            if app['interval']:
+                deliver(app['db'],roll(),app['interval'])
+            refresh(app)
+        except sqlite3.Error:
+            logging.exception('Simulator retry')
+        await asyncio.sleep(.08)
+
+
+async def enrich(app):
+    db = app['db']
+    while True:
+        try:
+            row = db.execute('SELECT data FROM balls WHERE line IS NULL ORDER BY seq LIMIT 1').fetchone()
+            if not row:
+                await asyncio.sleep(.1)
+                continue
+            b = json.loads(row[0])
+            line = await commentary(app['client'],b)
+            report = None
+            if b['ended']:
+                recent = db.execute(
+                    'SELECT data FROM balls WHERE seq<=? ORDER BY seq DESC',(b['seq'],))
+                overs = []
+                for data, in recent:
+                    item = json.loads(data)
+                    if item['innings'] != b['innings']:
+                        break
+                    if item['complete']:
+                        overs.append(item)
+                recent.close()
+                report = await summary(app['client'],b,max(overs,key=lambda x:x['overRuns']))
+            with db:
+                db.execute('UPDATE balls SET line=? WHERE seq=? AND line IS NULL',(line,b['seq']))
+                if report:
+                    db.execute('INSERT OR IGNORE INTO summaries VALUES(?,?)',(b['innings'],json.dumps(report)))
+        except Exception:
+            logging.exception('Commentary retry')
+            await asyncio.sleep(.5)
+
+
+async def lifecycle(app):
+    app['client'] = ClientSession()
+    refresh(app)
+    tasks = [asyncio.create_task(fn(app)) for fn in (tick,enrich)]
+    yield
+    for task in tasks:
+        task.cancel()
+    await asyncio.gather(*tasks,return_exceptions=True)
+    await app['client'].close()
+    app['db'].close()
+
+
+async def shutdown(app):
+    await asyncio.gather(*(ws.close(code=1001) for ws in list(app['sockets'])))
+
+
+@routes.get('/{asset:index.html|app.js|style.css|sw.js|manifest.webmanifest|icon.svg|}')
+async def static(r):
+    return web.FileResponse(ROOT/(r.match_info['asset'] or 'index.html'))
+
+
+def create(path='cricket.db',interval=2.3):
+    app = web.Application(middlewares=[errors],client_max_size=16384)
+    app.update(db=connect(path),path=path,interval=interval,signal={},sockets=set(),
+               hash_slots=asyncio.Semaphore(4))
+    app.add_routes(routes)
+    app.cleanup_ctx.append(lifecycle)
+    app.on_shutdown.append(shutdown)
+    return app
+
+
+if __name__ == '__main__':
+    web.run_app(create(os.getenv('DB','cricket.db')),port=int(os.getenv('PORT','8080')))

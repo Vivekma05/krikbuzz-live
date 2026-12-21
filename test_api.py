@@ -107,8 +107,8 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn('999',await ask(self.app['client'],b,'score'))
 
     async def test_fifty(self):
-        self._asyncioTestLoop = asyncio.get_running_loop()
-        self._asyncioTestLoop.set_debug(False)
+        loop = asyncio.get_running_loop()
+        loop.set_debug(False)
         async with TestClient(TestServer(create(self.path,2.3))) as peer:
             async def join(i,since=0):
                 return await (peer if i%2 else self.client).ws_connect(f'/ws?matchId=demo&since={since}')
@@ -141,3 +141,58 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(report['highlights']),3)
         self.assertTrue(all(b['commentary'] for b in (await self.get(BASE+'balls'))['balls']))
         self.assertEqual(deliver(self.db,'0')['innings'],2)
+
+    async def test_replay_across_batches_and_restart(self):
+        for _ in range(275):
+            deliver(self.db,'1')
+        async with TestClient(TestServer(create(self.path,0))) as restarted:
+            ws = await restarted.ws_connect('/ws?matchId=demo&since=7')
+            for expected in range(8,277):
+                if expected==90:
+                    deliver(self.db,'2')
+                self.assertEqual((await self.receive(ws,'ball'))['seq'],expected)
+            await ws.close()
+
+    async def test_slow_provider_does_not_block(self):
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow(r):
+            started.set()
+            await release.wait()
+            return web.json_response({'choices':[{'message':{'content':'Four for Arjun!'}}]})
+
+        api = web.Application()
+        api.router.add_post('/chat/completions',slow)
+        async with TestServer(api) as stub:
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+                ws = await self.client.ws_connect('/ws?matchId=demo&since=0')
+                try:
+                    deliver(self.db,'4')
+                    await asyncio.wait_for(started.wait(),2)
+                    deliver(self.db,'1')
+                    async with asyncio.timeout(1):
+                        for n in (1,2):
+                            self.assertEqual((await self.receive(ws,'ball'))['seq'],n)
+                finally:
+                    release.set()
+                msg = await self.receive(ws,'commentary')
+                self.assertEqual(msg['text'],'Four for Arjun!')
+                await ws.close()
+
+    async def test_race_and_live_board(self):
+        await self.login()
+        ws = await self.client.ws_connect('/ws?matchId=demo&since=0')
+        async def pick():
+            response = await self.client.post(BASE+'predictions',headers=self.headers,
+                json=dict(innings=1,over=1,bucket='0-5'))
+            await response.read()
+            return response.status
+        statuses = await asyncio.gather(*(pick() for _ in range(8)))
+        self.assertEqual(sorted(statuses), [200]+[409]*7)
+        for _ in range(6):
+            deliver(self.db,'1')
+        async with asyncio.timeout(3):
+            while not (leaders := (await self.receive(ws,'state'))['leaderboard']):
+                pass
+        self.assertEqual(leaders[0]['points'],3)
+        await ws.close()

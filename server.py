@@ -13,6 +13,17 @@ from aiohttp import web, ClientSession
 from cricket import BUCKETS, connect, latest, deliver, target
 from intelligence import abusive, ask, commentary, summary
 
+DB = web.AppKey('db')
+PATH = web.AppKey('path')
+SIGNAL = web.AppKey('signal')
+SOCKETS = web.AppKey('sockets')
+HASH_SLOTS = web.AppKey('hash_slots')
+WORKER = web.AppKey('worker')
+REDIS = web.AppKey('redis')
+CLIENT = web.AppKey('client')
+INTERVAL = web.AppKey('interval')
+BODY = web.RequestKey('body')
+
 ROOT = Path(__file__).parent/'public'
 routes = web.RouteTableDef()
 reply = web.json_response
@@ -36,14 +47,14 @@ async def errors(request, handler):
             except (ValueError, UnicodeError):
                 raise Problem(400,'Invalid JSON')
             check(isinstance(data,dict))
-            request['body'] = data
+            request[BODY] = data
         return await handler(request)
     except Problem as exc:
         return reply({'error':exc.args[1]}, status=exc.args[0])
 
 
 def field(r,key,size=300):
-    value = r['body'].get(key)
+    value = r[BODY].get(key)
     check(isinstance(value,str) and value.strip() and len(value)<=size,400,'Invalid '+key)
     return value if key=='password' else value.strip()
 
@@ -59,12 +70,20 @@ def password_hash(password, salt):
 def identity(r, role=None):
     header = r.headers.get('Authorization','')
     token = header[7:] if header.startswith('Bearer ') else ''
-    user = r.app['db'].execute("""SELECT users.id,name,role FROM sessions
+    user = r.app[DB].execute("""SELECT users.id,name,role FROM sessions
         JOIN users ON uid=users.id WHERE hash=? AND expires>?""",
         (digest(token),time.time())).fetchone()
     check(user,401,'Please sign in')
     check(not role or role==user['role'],403,'Role not permitted')
     return user
+
+
+@routes.post('/api/auth/logout')
+async def logout(r):
+    identity(r)
+    with r.app[DB] as db:
+        db.execute('DELETE FROM sessions WHERE hash=?',(digest(r.headers['Authorization'][7:]),))
+    return reply({'status':'ok'})
 
 
 @routes.get('/api/health')
@@ -74,14 +93,14 @@ async def health(r):
 
 @routes.post('/api/auth/{action:signup|login}')
 async def auth(r):
-    db = r.app['db']
+    db = r.app[DB]
     email = field(r,'email').lower()
     password = field(r,'password')
     check('@' in email and len(password)>=8,400,'Enter an email and at least 8 password characters')
     signup = r.match_info['action']=='signup'
     row = db.execute('SELECT * FROM users WHERE email=?',(email,)).fetchone()
     salt = secrets.token_bytes(16) if signup or not row else row['salt']
-    async with r.app['hash_slots']:
+    async with r.app[HASH_SLOTS]:
         hashed = await asyncio.to_thread(password_hash,password,salt)
     with db:
         if signup:
@@ -108,7 +127,7 @@ def state(db):
 
 @routes.get('/api/matches')
 async def matches(r):
-    return reply([state(r.app['db'])])
+    return reply([state(r.app[DB])])
 
 
 def since(r):
@@ -125,7 +144,7 @@ def history(db, cursor, batch=False):
 
 @routes.get('/api/matches/demo/balls')
 async def balls(r):
-    result = await asyncio.to_thread(read_history,r.app['path'],since(r))
+    result = await asyncio.to_thread(read_history,r.app[PATH],since(r))
     return web.Response(body=result,content_type='application/json')
 
 
@@ -145,14 +164,14 @@ def board(db):
 
 @routes.get('/api/matches/demo/leaderboard')
 async def leaders(r):
-    return reply(board(r.app['db']))
+    return reply(board(r.app[DB]))
 
 
 @routes.post('/api/matches/demo/predictions')
 async def predict(r):
-    db = r.app['db']
+    db = r.app[DB]
     uid = identity(r,'fan')['id']
-    body = r['body']
+    body = r[BODY]
     i,o = body.get('innings'),body.get('over')
     bucket = field(r,'bucket')
     check(type(i)==type(o)==int and bucket in BUCKETS)
@@ -169,7 +188,7 @@ async def predict(r):
 @routes.get('/api/matches/demo/predictions')
 async def my_pick(r):
     uid = identity(r)['id']
-    db = r.app['db']
+    db = r.app[DB]
     row = db.execute('SELECT bucket FROM picks WHERE uid=? AND innings=? AND over=?',
                      (uid,*target(latest(db)))).fetchone()
     return reply(dict(bucket=row[0] if row else None))
@@ -179,8 +198,8 @@ async def my_pick(r):
 async def chat(r):
     uid = identity(r)['id']
     text = field(r,'text')
-    check(not await abusive(r.app['client'],text),422,'Please keep chat respectful')
-    db = r.app['db']
+    check(not await abusive(r.app[CLIENT],text),422,'Please keep chat respectful')
+    db = r.app[DB]
     with db:
         db.execute('BEGIN IMMEDIATE')
         now = time.time()
@@ -193,7 +212,7 @@ async def chat(r):
 
 @routes.post('/api/matches/demo/ask')
 async def question(r):
-    return reply(dict(answer=await ask(r.app['client'], latest(r.app['db']),field(r,'question'))))
+    return reply(dict(answer=await ask(r.app[CLIENT], latest(r.app[DB]),field(r,'question'))))
 
 
 def roll():
@@ -203,20 +222,22 @@ def roll():
 @routes.post('/api/matches/demo/simulate')
 async def simulate(r):
     identity(r,'admin')
-    return reply(deliver(r.app['db'],roll()))
+    return reply(deliver(r.app[DB],roll()))
 
 
 async def stream(ws,app,cursor):
     """One writer per connection. Drain the log before waiting for new commits."""
-    db = app['db']
+    db = app[DB]
     chat_id = max(0,db.execute('SELECT coalesce(max(id),0) FROM chat').fetchone()[0]-40)
-    pending = set()
+    # A disconnect may have occurred after a ball but before its line.
+    pending = {row[0] for row in db.execute(
+        'SELECT seq FROM balls WHERE seq BETWEEN ? AND ?', (cursor-35,cursor))}
     revision = None
     while not ws.closed:
-        if revision == app['signal'].get('revision'):
+        if revision == app[SIGNAL].get('revision'):
             await asyncio.sleep(.06)
             continue
-        revision = app['signal']['revision']
+        revision = app[SIGNAL]['revision']
         while True:
             batch = history(db,cursor,True)
             for b in batch:
@@ -237,7 +258,7 @@ async def stream(ws,app,cursor):
         for row in rows:
             await ws.send_json(dict(type='chat',**dict(row)))
             chat_id = row['id']
-        await ws.send_str(app['signal']['snapshot'])
+        await ws.send_str(app[SIGNAL]['snapshot'])
 
 
 @routes.get('/ws')
@@ -246,7 +267,7 @@ async def socket(r):
     cursor = since(r)
     ws = web.WebSocketResponse(heartbeat=20,max_msg_size=1024)
     await ws.prepare(r)
-    r.app['sockets'].add(ws)
+    r.app[SOCKETS].add(ws)
     writer = asyncio.create_task(stream(ws,r.app,cursor))
     try:
         reader = asyncio.create_task(ws.receive())
@@ -257,31 +278,31 @@ async def socket(r):
         results = await asyncio.gather(writer,reader,return_exceptions=True)
         if isinstance(results[0],Exception):
             logging.warning('Stream ended: %s',results[0])
-        r.app['sockets'].discard(ws)
+        r.app[SOCKETS].discard(ws)
         await ws.close()
     return ws
 
 
 def refresh(app):
-    db = app['db']
+    db = app[DB]
     version = (db.total_changes, db.execute('PRAGMA data_version').fetchone()[0])
-    if version != app['signal'].get('revision'):
-        app['signal'].update(revision=version,snapshot=json.dumps(dict(
+    if version != app[SIGNAL].get('revision'):
+        app[SIGNAL].update(revision=version,snapshot=json.dumps(dict(
             type='state',leaderboard=board(db),**state(db))))
 
 
 async def tick(app):
-    published = app['db'].total_changes
+    published = app[DB].total_changes
     while True:
         try:
-            if app['interval']:
-                deliver(app['db'],roll(),app['interval'])
-            signal = app['signal']
-            if app['db'].total_changes != published:
+            if app[INTERVAL]:
+                deliver(app[DB],roll(),app[INTERVAL])
+            signal = app[SIGNAL]
+            if app[DB].total_changes != published:
                 refresh(app)
-                published = app['db'].total_changes
+                published = app[DB].total_changes
                 signal['dirty'].set()
-            elif not app['redis'] or time.monotonic() >= signal.get('poll',0):
+            elif not app[REDIS] or time.monotonic() >= signal.get('poll',0):
                 refresh(app)
                 signal['poll'] = time.monotonic()+.4
         except sqlite3.Error:
@@ -290,7 +311,7 @@ async def tick(app):
 
 
 async def enrich(app):
-    db = app['db']
+    db = app[DB]
     while True:
         try:
             row = db.execute('SELECT data FROM balls WHERE line IS NULL ORDER BY seq LIMIT 1').fetchone()
@@ -298,7 +319,7 @@ async def enrich(app):
                 await asyncio.sleep(.1)
                 continue
             b = json.loads(row[0])
-            line = await commentary(app['client'],b)
+            line = await commentary(app[CLIENT],b)
             report = None
             if b['ended']:
                 recent = db.execute(
@@ -311,7 +332,7 @@ async def enrich(app):
                     if item['complete']:
                         overs.append(item)
                 recent.close()
-                report = await summary(app['client'],b,max(overs,key=lambda x:x['overRuns']))
+                report = await summary(app[CLIENT],b,max(overs,key=lambda x:x['overRuns']))
             with db:
                 db.execute('UPDATE balls SET line=? WHERE seq=? AND line IS NULL',(line,b['seq']))
                 if report:
@@ -323,25 +344,25 @@ async def enrich(app):
 
 
 async def lifecycle(app):
-    app['client'] = ClientSession()
+    app[CLIENT] = ClientSession()
     refresh(app)
     tasks = [asyncio.create_task(tick(app))]
-    if app['worker']:
+    if app[WORKER]:
         tasks.append(asyncio.create_task(enrich(app)))
-    if app['redis']:
+    if app[REDIS]:
         from broker import publish, subscribe
-        tasks.append(asyncio.create_task(publish(app['redis'], app['signal']['dirty'], app['db'])))
-        tasks.append(asyncio.create_task(subscribe(app['redis'], app['signal'], lambda: refresh(app))))
+        tasks.append(asyncio.create_task(publish(app[REDIS], app[SIGNAL]['dirty'], app[DB])))
+        tasks.append(asyncio.create_task(subscribe(app[REDIS], app[SIGNAL], lambda: refresh(app))))
     yield
     for task in tasks:
         task.cancel()
     await asyncio.gather(*tasks,return_exceptions=True)
-    await app['client'].close()
-    app['db'].close()
+    await app[CLIENT].close()
+    app[DB].close()
 
 
 async def shutdown(app):
-    await asyncio.gather(*(ws.close(code=1001) for ws in list(app['sockets'])))
+    await asyncio.gather(*(ws.close(code=1001) for ws in list(app[SOCKETS])))
 
 
 @routes.get('/{asset:index.html|app.js|style.css|sw.js|manifest.webmanifest|icon.svg|}')
@@ -351,9 +372,14 @@ async def static(r):
 
 def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
     app = web.Application(middlewares=[errors],client_max_size=16384)
-    app.update(db=connect(path),path=path,interval=interval,signal=dict(dirty=asyncio.Event()),sockets=set(),
-               worker=worker,redis=redis_url,
-               hash_slots=asyncio.Semaphore(4))
+    app[DB] = connect(path)
+    app[PATH] = path
+    app[INTERVAL] = interval
+    app[SIGNAL] = dict(dirty=asyncio.Event())
+    app[SOCKETS] = set()
+    app[WORKER] = worker
+    app[REDIS] = redis_url
+    app[HASH_SLOTS] = asyncio.Semaphore(4)
     app.add_routes(routes)
     app.cleanup_ctx.append(lifecycle)
     app.on_shutdown.append(shutdown)
@@ -363,4 +389,4 @@ def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
 if __name__ == '__main__':
     worker = os.getenv('WORKER','1')=='1'
     app = create(os.getenv('DB','cricket.db'),2.3 if worker else 0,worker,os.getenv('REDIS_URL'))
-    web.run_app(app,port=int(os.getenv('PORT','8080')))
+    web.run_app(app,host=os.getenv('HOST','127.0.0.1'),port=int(os.getenv('PORT','3000')))

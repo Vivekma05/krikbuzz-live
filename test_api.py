@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 from aiohttp import web
-from server import create
-from cricket import deliver, latest
+from server import create, DB, CLIENT
+from cricket import deliver
 from intelligence import commentary, ask
 
 BASE = '/api/matches/demo/'
@@ -21,7 +21,7 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.path = self.tmp.name+'/test.db'
         self.app = create(self.path,0)
-        self.db = self.app['db']
+        self.db = self.app[DB]
         self.client = TestClient(TestServer(self.app))
         await self.client.start_server()
         self.headers = {}
@@ -103,8 +103,8 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         async with TestServer(api) as stub:
             with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
                 b = deliver(self.db,'4')
-                self.assertNotIn('999',await commentary(self.app['client'],b))
-                self.assertNotIn('999',await ask(self.app['client'],b,'score'))
+                self.assertNotIn('999',await commentary(self.app[CLIENT],b))
+                self.assertNotIn('999',await ask(self.app[CLIENT],b,'score'))
 
     async def test_fifty(self):
         loop = asyncio.get_running_loop()
@@ -196,3 +196,20 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 pass
         self.assertEqual(leaders[0]['points'],3)
         await ws.close()
+
+    async def test_logout_and_bad_credentials(self):
+        await self.login()
+        await self.post('/api/auth/login',401,email='test@example.org',password='wrongpassword')
+        await self.post('/api/auth/logout')
+        await self.post('chat',401,text='hello')
+
+    async def test_model_moderation(self):
+        async def reject(r):
+            return web.json_response({'choices':[{'message':{'content':'reject'}}]})
+        api = web.Application()
+        api.router.add_post('/chat/completions',reject)
+        await self.login()
+        async with TestServer(api) as stub:
+            with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
+                await self.post('chat',422,text='Great shot!')
+        self.assertEqual(self.db.execute('SELECT count(*) FROM chat').fetchone()[0],0)

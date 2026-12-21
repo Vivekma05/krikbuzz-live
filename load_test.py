@@ -19,7 +19,7 @@ async def run(tmp, client, processes):
     urls = []
     for worker in ('1','0'):
         p = port()
-        env = dict(os.environ, DB=tmp+'/load.db', WORKER=worker, PORT=p,
+        env = dict(os.environ, HOST='127.0.0.1', DB=tmp+'/load.db', WORKER=worker, PORT=p,
                    REDIS_URL=os.getenv('TEST_REDIS_URL',''), LLM_API_KEY='')
         proc = await asyncio.create_subprocess_exec(sys.executable,'server.py',env=env,
                                                     stdout=asyncio.subprocess.DEVNULL)

@@ -1,5 +1,4 @@
 """Constrained generation. Provider output is never rendered directly."""
-import asyncio
 import logging
 import os
 import re
@@ -9,7 +8,7 @@ from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
 
 BAD = ('idiot moron stupid loser trash bastard scum fuck fucking shit asshole bitch '
-       'dumbass cunt dickhead retard chutiya madarchod bhenchod asshole kys').split()
+       'dumbass fool clown prick douchebag cunt dickhead retard chutiya madarchod bhenchod asshole kys').split()
 TOXIC = [f'{prefix} {word}' for prefix in ('you are a','what a','this player is','') for word in BAD]
 TOXIC += ['kill yourself','go die','i hate you','i will kill you','you suck','piece of garbage']
 CLEAN = ['great shot','nice batting','what a catch','what a ball','good luck','hello',

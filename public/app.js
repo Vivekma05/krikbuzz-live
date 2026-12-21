@@ -181,7 +181,11 @@ function logout() {
   localStorage.removeItem('session')
   account()
 }
-$('#account').onclick = ()=>session ? logout() : dialog.showModal()
+$('#account').onclick = async ()=>{
+  if (!session) return dialog.showModal()
+  try { await request('/api/auth/logout',{}) } catch(e) { fail(e) }
+  logout()
+}
 $('#close').onclick = ()=>dialog.close()
 const [email,password,username] = $('#auth').querySelectorAll('input')
 $('#switch').onclick = ()=>{

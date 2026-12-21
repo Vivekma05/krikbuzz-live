@@ -6,6 +6,8 @@ A mobile cricket centre for the India AI Open. The simulator alternates five-ove
 
 Each cycle is a pair of independent innings. India bats first and Australia second. The next ball after Australia finishes starts a new cycle with India. The UI labels API innings 3 as “Cycle 2 · Innings 1/2”. Keep using the absolute innings value returned by `nextOver` in predictions. Resetting this identifier would collide with previous picks. Scores and batter totals start fresh each innings, while the delivery sequence, chat and leaderboard continue across cycles. Feed dividers and summary headings identify prior innings. Ask uses the current innings only.
 
+See [Staging and verification](STAGING.md) for the single-instance deployment plan, provider budget and external WebSocket probe.
+
 ## Run locally
 
 Python 3.12, SQLite, aiohttp and scikit-learn. The browser uses plain HTML, CSS and JavaScript. No frontend build step.
@@ -27,15 +29,19 @@ Signup always assigns fan. The API checks current roles in SQLite on each protec
 
 | Environment | Default and meaning |
 |---|---|
-| HOST, PORT | 127.0.0.1, 3000 |
-| DB | cricket.db on a persistent local filesystem |
+| HOST, PORT | 127.0.0.1, 3000 locally. An assigned PORT defaults to 0.0.0.0 unless HOST overrides it |
+| DB | cricket.db locally, under the mounted volume on Railway |
 | WORKER | 1 runs simulator and commentary. Use 0 on secondary hubs |
 | REDIS_URL | unset uses local polling |
 | LLM_API_KEY | unset keeps all processing local |
 | LLM_BASE_URL | https://api.openai.com/v1, without /chat/completions |
-| LLM_MODEL | gpt-4o-mini |
+| LLM_MODEL | gpt-4o-mini for compatibility. Select a currently available model explicitly on staging |
+| LLM_CALL_LIMIT | 0 disables all remote calls. Positive values cap lifetime attempts per database |
+| LLM_RPM | 40 attempts in a rolling 60 seconds |
+| LLM_TASKS | commentary,summary,ask,moderation |
+| LLM_STRICT_MODERATION | 0 uses local classification if the provider is unavailable. 1 requires a provider verdict |
 
-Supply the API key through the environment or secret manager. No dotenv loader. Enabling it sends ball data, eligible questions and chat text to the selected provider. Provider requests have a 1.6 second timeout. Budget for roughly one request per delivery plus chat, summaries and questions. Public deployment needs additional request quotas, monitoring, TLS, backups and a supervised worker.
+Supply the API key through the environment or secret manager. No dotenv loader. Enabling it sends ball data, eligible questions and chat text to the selected provider. Each attempt has a 1.6 second timeout and requests at most 48 output tokens. All tasks share the same persistent cap. The simulator can exhaust a small cap within minutes. Public deployment needs additional request quotas, monitoring, TLS, backups and a supervised worker.
 
 ## HTTP and WebSocket
 
@@ -53,7 +59,7 @@ JSON bodies. Use `Authorization: Bearer <token>` for writes. Auth and Ask are pu
 | POST /api/matches/demo/predictions | fan only, innings and over from nextOver, bucket string 0-5, 6-10 or 11+ |
 | GET /api/matches/demo/predictions | current user's pending bucket |
 | GET /api/matches/demo/leaderboard | top 100 by cumulative points, ties ordered by user ID |
-| POST /api/matches/demo/chat | text up to 300 characters. 422 for rejected abuse, 429 after five accepted messages in a rolling ten seconds |
+| POST /api/matches/demo/chat | text up to 300 characters. 422 for rejected abuse, 429 after five accepted messages in a rolling ten seconds, 503 when required moderation is unavailable |
 | POST /api/matches/demo/ask | question → answer |
 | POST /api/matches/demo/simulate | admin only, empty body → one extra delivery |
 

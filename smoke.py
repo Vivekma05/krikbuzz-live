@@ -4,6 +4,7 @@ import os
 import shutil
 import tempfile
 
+from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
 
@@ -47,6 +48,33 @@ async def smoke():
             await page.set_viewport_size({'width':1280,'height':900})
             assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
             assert not errors, errors
+            await page.close()
+
+            # Reproduce a restrictive reverse proxy on a separate origin.
+            denied = asyncio.Event()
+
+            @web.middleware
+            async def deny_worker(request, handler):
+                if request.path == '/sw.js':
+                    denied.set()
+                    raise web.HTTPForbidden()
+                return await handler(request)
+
+            restricted = create(temp+'/restricted.db',.45)
+            restricted.middlewares.insert(0,deny_worker)
+            async with TestServer(restricted) as proxy:
+                page = await browser.new_page()
+                page.on('pageerror',lambda e: errors.append(str(e)))
+                page.set_default_timeout(6000)
+                await page.goto(str(proxy.make_url('/')))
+                await asyncio.wait_for(denied.wait(),5)
+                await page.wait_for_selector('#offline-note:has-text("unavailable")')
+                await page.wait_for_selector('#connection:has-text("LIVE")')
+                await page.wait_for_selector('#feed .row:nth-child(2)')
+                assert not await page.locator('#error').inner_text()
+                assert await page.locator('#alerts').is_hidden()
+                assert not errors, errors
+                print('Worker 403 handled without an alert, live updates continue')
             await browser.close()
             print('Mobile signup, pick, chat, question, offline reload and recovery passed')
 

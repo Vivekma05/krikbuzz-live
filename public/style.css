@@ -50,3 +50,4 @@ dialog::backdrop{background:#102943a8}
 #error:not(:empty){position:fixed;bottom:16px;left:5%;right:5%;background:#97263d;color:white;padding:14px;border-radius:12px;text-align:center}
 @media(min-width:800px){.layout{display:grid;grid-template-columns:1.55fr 1fr;gap:18px}aside{min-width:0}}
 @media(max-width:740px){svg{height:75%;top:auto;bottom:0;right:-94px;opacity:.55;mask-image:linear-gradient(90deg,transparent 30%,black 77%)}header button{font-size:12px;padding:6px}header img{width:26px}#points{font-size:11px}.eyebrow{letter-spacing:.3px}}
+#offline-note{text-align:center;padding:0 10px 22px;font-size:13px}

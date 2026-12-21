@@ -116,7 +116,7 @@ function handle(msg, ws) {
     cache.unshift(msg)
     cache.splice(36)
     render()
-    if (msg.wicket && connected && localStorage.alerts==='yes') notify(msg).catch(fail)
+    if (msg.wicket && connected && !$('#alerts').hidden && localStorage.alerts==='yes') notify(msg).catch(fail)
   } else if (msg.type==='commentary') {
     const b = cache.find(x=>x.seq===msg.seq)
     if (b) { b.commentary = msg.text; render() }
@@ -226,8 +226,16 @@ account()
 paintPick()
 connect()
 
-if ('serviceWorker' in navigator) {
-  navigator.serviceWorker.register('/sw.js').then(()=>{
+// The authenticated Codex preview may deny service worker script requests.
+// Avoid registering there. On other origins registration is best effort.
+const preview = location.hostname.endsWith('--preview.chatgpt.site')
+const offlineNote = $('#offline-note')
+if (preview) {
+  offlineNote.textContent = 'Preview mode · A connection is required to reload this scorecard.'
+} else if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/sw.js').then(async ()=>{
+    await navigator.serviceWorker.ready
+    offlineNote.textContent = 'Latest scorecard available offline on this device.'
     if (!('Notification' in window)) return
     const alerts = $('#alerts')
     alerts.hidden = false
@@ -241,7 +249,9 @@ if ('serviceWorker' in navigator) {
       else fail(Error('Notifications are disabled in this browser.'))
       label()
     }
-  }).catch(fail)
+  }).catch(()=>{
+    offlineNote.textContent = 'Offline storage unavailable · Keep this page open for live updates.'
+  })
 }
 async function notify(ball) {
   const reg = await navigator.serviceWorker.ready

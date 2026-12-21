@@ -87,10 +87,13 @@ class Hosting(unittest.IsolatedAsyncioTestCase):
                                 self.assertEqual(balls[0]['ts'], first)
                             first = balls[0]['ts']
                 finally:
-                    if proc.returncode is None:
+                    running = proc.returncode is None
+                    if running:
                         proc.terminate()
                     await asyncio.wait_for(proc.wait(), 10)
-                self.assertEqual(proc.returncode, 0)
+                self.assertTrue(running, 'Server exited before the restart test stopped it')
+                # Windows Popen.terminate uses TerminateProcess(handle, 1).
+                self.assertEqual(proc.returncode, 1 if sys.platform == 'win32' else 0)
                 with sqlite3.connect(db) as conn:
                     self.assertEqual(conn.execute('PRAGMA journal_mode').fetchone()[0], 'wal')
                     previous = conn.execute('SELECT max(seq) FROM balls').fetchone()[0]

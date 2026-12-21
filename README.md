@@ -2,6 +2,10 @@
 
 A mobile cricket centre for the India AI Open. The simulator alternates five-over India and Australia innings indefinitely. Names and events are fictional. There is no chase target or winner. The single match ID is `demo`.
 
+### Reading the continuous demo
+
+Each cycle is a pair of independent innings. India bats first and Australia second. The next ball after Australia finishes starts a new cycle with India. The UI labels API innings 3 as “Cycle 2 · Innings 1/2”. Keep using the absolute innings value returned by `nextOver` in predictions. Resetting this identifier would collide with previous picks. Scores and batter totals start fresh each innings, while the delivery sequence, chat and leaderboard continue across cycles. Feed dividers and summary headings identify prior innings. Ask uses the current innings only.
+
 ## Run locally
 
 Python 3.12, SQLite, aiohttp and scikit-learn. The browser uses plain HTML, CSS and JavaScript. No frontend build step.

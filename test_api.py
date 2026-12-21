@@ -213,3 +213,34 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             with patch.dict(os.environ,LLM_API_KEY='test',LLM_BASE_URL=str(stub.make_url('')).rstrip('/')):
                 await self.post('chat',422,text='Great shot!')
         self.assertEqual(self.db.execute('SELECT count(*) FROM chat').fetchone()[0],0)
+
+    async def test_cycle_boundary(self):
+        await self.login()
+        await self.post('predictions',innings=1,over=1,bucket='0-5')
+        for event in '0'*30 + 'W' + '1'*24:
+            deliver(self.db,event)
+        pick = dict(innings=3,over=1,bucket='6-10')
+        state = (await self.get('/api/matches'))[0]
+        self.assertEqual(state['nextOver'],dict(innings=3,over=1))
+        await self.post('predictions',**pick)
+        await self.post('predictions',409,**pick)
+        for _ in range(5):
+            final = deliver(self.db,'1')
+        self.assertTrue(final['ended'])
+        self.assertEqual((final['team'],final['total'],final['wickets']),('Australia',29,1))
+        start = deliver(self.db,'Wd')
+        self.assertEqual((start['innings'],start['team'],start['over']),(3,'India',1))
+        self.assertEqual(start['score'],dict(runs=1,wickets=0,legalBalls=0,overs='0.0',runRate=0))
+        self.assertEqual(start['scores'],{'Arjun':0})
+        locked = await self.post('predictions',409,**pick)
+        self.assertIn('closed',locked['error'])
+        ws = await self.client.ws_connect('/ws?matchId=demo&since=59')
+        for seq in (60,61):
+            self.assertEqual((await self.receive(ws,'ball'))['seq'],seq)
+        for _ in range(6):
+            ball = deliver(self.db,'1')
+        self.assertEqual(ball['score'],dict(runs=7,wickets=0,legalBalls=6,overs='1.0',runRate=7))
+        for seq in range(62,68):
+            self.assertEqual((await self.receive(ws,'ball'))['seq'],seq)
+        self.assertEqual((await self.get(BASE+'leaderboard'))[0]['points'],20)
+        await ws.close()

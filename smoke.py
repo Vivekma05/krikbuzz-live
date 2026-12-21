@@ -8,7 +8,8 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 from playwright.async_api import async_playwright
 
-from server import create
+from cricket import deliver
+from server import create, DB
 
 
 async def smoke():
@@ -75,6 +76,24 @@ async def smoke():
                 assert await page.locator('#alerts').is_hidden()
                 assert not errors, errors
                 print('Worker 403 handled without an alert, live updates continue')
+            cycle = create(temp+'/cycle.db',0)
+            for _ in range(59):
+                deliver(cycle[DB],'1')
+            async with TestServer(cycle) as demo:
+                page = await browser.new_page(viewport={'width':360,'height':800})
+                page.set_default_timeout(6000)
+                await page.goto(str(demo.make_url('/')))
+                await page.wait_for_selector('#innings:has-text("Cycle 1 · Innings 2/2")')
+                await page.wait_for_selector('#prompt:has-text("Cycle 2 · Innings 1/2")')
+                deliver(cycle[DB],'1')
+                deliver(cycle[DB],'Wd')
+                await page.wait_for_selector('#innings:has-text("Cycle 2 · Innings 1/2")')
+                await page.wait_for_selector('#feed h3:has-text("Australia · Cycle 1 · Innings 2/2")')
+                await page.wait_for_selector('#summary h2:has-text("Australia · Cycle 1 · Innings 2/2")')
+                assert await page.evaluate('document.documentElement.scrollWidth<=innerWidth')
+                assert (await page.locator('#score').inner_text()).startswith('1/0')
+                await page.close()
+                print('Cycle rollover, prediction label, previous feed and summary passed')
             await browser.close()
             print('Mobile signup, pick, chat, question, offline reload and recovery passed')
 

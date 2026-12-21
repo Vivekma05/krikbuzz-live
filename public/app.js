@@ -51,10 +51,15 @@ function rows(selector, data, empty) {
   if (!data.length) list.textContent = empty
 }
 
+// Presentation only. Keep the monotonic innings ID in every request and pick key.
+function inningsLabel(id) {
+  return 'Cycle '+Math.ceil(id/2)+' · Innings '+(id%2 || 2)+'/2'
+}
+
 function render() {
   const b = cache[0]
   if (!b) return
-  $('#innings').textContent = 'Innings '+b.innings
+  $('#innings').textContent = inningsLabel(b.innings)
   $('#teams').replaceChildren(b.team+' ',node('small','vs'),b.team==='India'?' Australia':' India')
   $('#score').replaceChildren(b.total+'/'+b.wickets,node('small',b.score.overs+' / 5 overs'))
   $('#rate').textContent = 'CRR '+b.score.runRate.toFixed(2)+'   ·   Over '+b.over+'   ·   '+b.overRuns+' runs'
@@ -62,13 +67,16 @@ function render() {
   const batting = Object.entries(b.scores)
   batting.push(['Extras', b.total - Object.values(b.scores).reduce((a,c)=>a+c,0)])
   rows('#batting',batting)
-  $('#feed').replaceChildren(...cache.map(x=>{
+  $('#feed').replaceChildren(...cache.flatMap((x,index)=>{
     const row = node('div','','row')
     const ball = x.legal ? (x.legalBalls-1)%6+1 : x.legalBalls%6+1
     row.append(node('time',(x.over-1)+'.'+ball),badge(x),
       node('span',x.commentary || x.batter+' · '+x.event), node('b',x.total+'/'+x.wickets))
-    row.title = 'Innings '+x.innings+' · Delivery '+x.seq
-    return row
+    row.title = inningsLabel(x.innings)+' · Delivery '+x.seq
+    if (index && cache[index-1].innings !== x.innings) {
+      return [node('h3',x.team+' · '+inningsLabel(x.innings)),row]
+    }
+    return [row]
   }))
   localStorage.match = JSON.stringify(cache)
 }
@@ -87,7 +95,7 @@ async function updatePick(next) {
   windowKey = key
   target = next
   picked = null
-  $('#prompt').textContent = 'Runs in over '+next.over+' of innings '+next.innings+'?'
+  $('#prompt').textContent = 'Runs in over '+next.over+'? · '+inningsLabel(next.innings)
   paintPick()
   if (session) {
     try {
@@ -130,7 +138,7 @@ function handle(msg, ws) {
     const s = msg.summary
     if (s) {
       $('#summary').hidden = false
-      $('#summary').replaceChildren(node('h2',s.team+' · Innings '+s.innings),
+      $('#summary').replaceChildren(node('h2',s.team+' · '+inningsLabel(s.innings)),
         ...s.highlights.map(x=>node('p',x)))
     }
   } else if (msg.type==='chat' && msg.id>chatId) {

@@ -10,7 +10,7 @@
 <header><div class="wrap"><img src="/icon.svg" alt="" width="36"><strong>Krikbuzz <i>Live</i></strong>
 <button id="alerts" hidden>Wicket alerts</button><button id="account">Sign in</button></div></header>
 <main class="wrap">
-<div class="eyebrow"><span id="connection" role="status">Connecting…</span> FIVE-OVER DEMO <span id="innings"></span></div>
+<div class="eyebrow"><span id="connection" role="status">Connecting…</span> FIVE-OVER DEMO <span id="innings" aria-live="polite"></span></div>
 <section id="hero" aria-label="Scorecard">
 <svg viewBox="0 0 540 260" aria-hidden="true">
 <defs>
@@ -33,6 +33,7 @@
 <div id="rate">Waiting for the first ball</div>
 <div id="strip" aria-label="This over"></div>
 </section>
+<p class="cycle-note">The demo repeats after both teams bat. Each innings starts at zero. Leaderboard points carry over.</p>
 <div class="layout">
 <div>
 <section id="predict"><div class="eyebrow">PREDICT & WIN <span id="points">10 pts exact · 3 adjacent</span></div>

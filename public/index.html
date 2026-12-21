@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#102943">
+<title>Krikbuzz Live · India v Australia</title>
+<link rel="stylesheet" href="/style.css">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg">
+<header><div class="wrap"><img src="/icon.svg" alt="" width="36"><strong>Krikbuzz <i>Live</i></strong>
+<button id="alerts" hidden>Wicket alerts</button><button id="account">Sign in</button></div></header>
+<main class="wrap">
+<div class="eyebrow"><span id="connection" role="status">Connecting…</span> FIVE-OVER DEMO <span id="innings"></span></div>
+<section id="hero" aria-label="Scorecard">
+<svg viewBox="0 0 540 260" aria-hidden="true">
+<defs>
+<pattern id="seats" width="15" height="9" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.6" fill="#8ec9dc"/><circle cx="11" cy="7" r="1" fill="#fff"/></pattern>
+<pattern id="lights" width="10" height="10" patternUnits="userSpaceOnUse"><rect width="8" height="8" rx="2" fill="#e6ffff"/></pattern>
+<g id="tower"><path d="M-7 120L-3 0H3L7 120" fill="#538697"/><rect width="80" height="40" x="-40" y="-20" fill="url(#lights)"/></g>
+</defs>
+<circle cx="340" cy="175" r="155" fill="#246777"/><circle cx="340" cy="175" r="120" fill="#307a85"/>
+<use href="#tower" transform="translate(162 99) rotate(-14) scale(.7)"/>
+<use href="#tower" transform="translate(449 55) rotate(15)"/>
+<path d="M0 142Q320 232 540 105V260H0" fill="#14314e" stroke="#80d6c2" stroke-width="5"/>
+<path d="M0 150Q320 240 540 113V260H0" fill="url(#seats)"/>
+<ellipse cx="280" cy="272" rx="350" ry="62" fill="#309481" stroke="#96db9f" stroke-width="5"/>
+<g transform="translate(335 134) rotate(32)">
+<circle r="67" fill="#f45150"/><path d="M-60 29Q20 65 50 -44A67 67 0 0 1 -60 29" fill="#bf3346"/>
+<path d="M-19 -64Q15 0 -19 64 M-8 -66Q26 0 -8 66" stroke="#fff3db" stroke-width="4" stroke-dasharray="5 3" fill="none"/>
+</g></svg>
+<h1 id="teams">India <small>vs</small> Australia</h1>
+<div id="score" aria-live="polite">—</div>
+<div id="rate">Waiting for the first ball</div>
+<div id="strip" aria-label="This over"></div>
+</section>
+<div class="layout">
+<div>
+<section id="predict"><div class="eyebrow">PREDICT & WIN <span id="points">10 pts exact · 3 adjacent</span></div>
+<h2 id="prompt">Loading predictions…</h2>
+<div class="choices"><button>0-5</button><button>6-10</button><button>11+</button></div>
+<div id="pick" role="status"></div></section>
+<nav aria-label="Match views"><button aria-pressed="true" data-view="feed">Live feed</button><button data-view="batting">Scorecard</button><button data-view="leaders">Leaderboard</button></nav>
+<section id="feed">Waiting for deliveries…</section>
+<section id="batting" hidden></section>
+<section id="leaders" hidden>Scores appear after the first prediction settles.</section>
+</div>
+<aside>
+<section><h2>✧ Ask the match</h2>
+<form id="ask"><input aria-label="Match question" placeholder="Who is the top scorer?" maxlength="300" required><button id="voice" type="button" hidden>Voice</button><button aria-label="Ask">→</button></form>
+<p id="answer" role="status">Try “run rate” or “last ball”.</p></section>
+<section><h2>Fan chat</h2><div id="messages" role="log" aria-label="Fan messages">Start the conversation.</div>
+<form id="chat"><input aria-label="Chat message" placeholder="Say something…" maxlength="300" required><button>Send</button></form></section>
+<section id="summary" hidden></section>
+</aside></div>
+</main>
+<dialog><form id="auth"><h2>Sign in</h2><input type="email" placeholder="Email" aria-label="Email" required>
+<input type="password" minlength="8" placeholder="Password · 8+ characters" aria-label="Password" required>
+<input placeholder="Display name" aria-label="Display name" maxlength="32" hidden>
+<button>Continue</button><button type="button" id="switch">Create account</button>
+<button type="button" id="close">Cancel</button><div role="alert"></div></form></dialog>
+<div id="error" role="alert"></div>
+<script src="/app.js"></script>
+</html>

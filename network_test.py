@@ -33,20 +33,29 @@ async def get(client, path):
         return await response.json()
 
 
+def clock_bounds(samples, resolution):
+    # A fast loopback request can start and end on the same clock tick.
+    # Include one client tick and the server header's six-decimal rounding.
+    margin = resolution + 0.000001
+    lo = max(start - server for start, server, end in samples) - margin
+    hi = min(end - server for start, server, end in samples) + margin
+    require(lo <= hi, 'Clock probes disagree or response is cached')
+    return lo, hi
+
+
 async def clock_interval(client):
     # The server generated its timestamp somewhere between request and receipt.
     # Bound client time minus server time without assuming symmetric routing.
-    bounds = []
+    samples = []
     for _ in range(5):
         start = time.time()
         async with client.get('/api/health', allow_redirects=False) as response:
             require(response.status == 200 and await response.json() == {'status':'ok'}, 'Health failed')
             end = time.time()
             server = float(response.headers['X-Krikbuzz-Time'])
-            bounds.append((start-server, end-server))
-    lo, hi = max(x for x, _ in bounds), min(y for _, y in bounds)
-    require(lo <= hi, 'Clock probes disagree or response is cached')
-    return lo, hi
+            require(math.isfinite(server) and end >= start, 'Invalid clock sample')
+            samples.append((start, server, end))
+    return clock_bounds(samples, time.get_clock_info('time').resolution)
 
 
 def distribution(samples):

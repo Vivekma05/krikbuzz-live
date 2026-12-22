@@ -4,11 +4,29 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestServer
 
-from network_test import distribution, measure, origin, receive
+from network_test import clock_bounds, distribution, measure, origin, receive
 from server import create
 
 
 class Probe(unittest.IsolatedAsyncioTestCase):
+    def test_same_tick_rounded_headers(self):
+        # The two headers round in opposite directions within a microsecond.
+        samples = [(t, float(f'{t:.6f}'), t) for t in (100.0000004, 101.0000006)]
+        for tick in (1e-9, 0.015625):
+            low, high = clock_bounds(samples, tick)
+            self.assertLessEqual(low, -tick)
+            self.assertGreaterEqual(high, tick)
+            self.assertLessEqual(high - low, 2 * (tick + 1e-6))
+
+    def test_clock_disagreement_still_rejected(self):
+        with self.assertRaisesRegex(ValueError, 'Clock probes disagree'):
+            clock_bounds([(100, 100, 100.001), (101, 100.9, 101.001)], 0.015625)
+
+    def test_clock_bounds_preserve_offset_and_asymmetric_latency(self):
+        low, high = clock_bounds([(101, 100, 101.1), (102.02, 101, 102.2)], 0.001)
+        self.assertAlmostEqual(low, 1.02 - 0.001001)
+        self.assertAlmostEqual(high, 1.1 + 0.001001)
+
     def test_origins(self):
         for target in ('http://example.org', 'https://example.org/x',
                        'https://user@example.org', 'https://example.org?key=data'):

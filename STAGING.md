@@ -41,4 +41,6 @@ The read-only probe uses the same WSS origin, checks health before and after, st
 
 Limits are 50 clients, 20 live balls per window, 10 requested missed balls and a 180 second deadline. Live delay runs from the server's pre-commit ball timestamp through client JSON parsing. Five health probes per side bound clock offset via X-Krikbuzz-Time. The reported percentiles use the midpoint. A pass requires the worst upper bound below 1 second, contiguous delivery and gaps at most 3 seconds. Clock uncertainty crossing the threshold is inconclusive. Clock disagreement, missing frames and timeouts fail the run. Any non-pass exits nonzero.
 
+On fast loopback connections a request can start and finish on the same clock tick. The probe expands each offset interval by one client wall-clock tick plus one microsecond on either side for the rounded health timestamp. This increases the uncertainty included in the worst-case delay. It never subtracts the margin from the upper bound. Disjoint intervals still fail.
+
 One runner measures one route, not worldwide performance or browser paint. Repeat from representative networks. Loopback HTTP/WS validation excludes public TLS, routing and proxy behavior.

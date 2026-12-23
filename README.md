@@ -6,7 +6,7 @@ A mobile cricket centre for the India AI Open. The simulator alternates five-ove
 
 ## Feature status
 
-Evidence below is from the 21 December 2026 checks. **Real LLM acceptance and continuous hosting through 31 January 2027 remain unverified.**
+The original feature checks below are from 21 December 2026. **Hosted LLM acceptance and continuous hosting through 31 January 2027 remain unverified.** See [offline inference](#offline-inference) for a separate local model option.
 
 | Feature | Evidence and limits |
 | --- | --- |
@@ -79,6 +79,19 @@ Supply the API key through the environment or secret manager. No dotenv loader. 
 
 Ask uses the score snapshot taken when the question arrives. Its provider deadline covers connection through reading the response. Live balls continue during the wait, so the answer may describe an earlier delivery. An invalid timeout setting skips Ask dispatch without consuming a slot. Timeouts and unapproved answers consume a slot and return the original computed fact without retrying. Commentary, summary and moderation each retain a 1.6-second provider deadline.
 
+## Offline inference
+
+Run `python local_ai.py` from the repository root to use a local Qwen2.5-0.5B-Instruct model for commentary, Ask, summary ordering and moderation. It binds to `127.0.0.1` and defaults to port 3000. Stop any other server using that port first. For an isolated demo, set `DB` to a new local database filename. No API account, provider key or external inference service is required.
+
+1. Use the app dependencies plus [requirements-local-ai.txt](requirements-local-ai.txt). For a new environment, run `python -m pip install -r requirements.txt -r requirements-local-ai.txt`.
+2. Create `.local-model` beside [local_ai.py](local_ai.py). Save [model_int8.onnx](https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/22942cb7d7ba4cc81bb4673549ca4d4614469b5e/onnx/model_int8.onnx) and [tokenizer.json](https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/22942cb7d7ba4cc81bb4673549ca4d4614469b5e/tokenizer.json) directly inside it. Together these files are about 519 MB. Git ignores this directory. The launcher checks both SHA-256 digests before loading. Missing or mismatched files stop startup.
+3. Start the launcher and open http://127.0.0.1:3000. Wait for a ball, ask “Who is the top scorer?” and check the console for `task=commentary` and `task=ask` with `local=accepted`. Fan chat first passes the existing rules and classifier. A local block can return 422 before the LLM runs.
+4. To exercise the model in tests, set `TEST_LOCAL_AI=1` in the test process environment and run `python -m unittest -v test_local_ai`. Without that flag the tests skip the model files.
+
+The model scores the next token among allowed labels. The server supplies every candidate sentence and statistic. It uses the selected label to choose wording or a chat verdict. The model can misclassify abuse. Do not rely on it as the only moderation layer. The optional launcher never constructs the HTTP provider. Remote call caps and `provider_calls` apply only to the HTTP path. Local decisions appear in the console as `local=accepted`, `busy`, `timeout`, `invalid` or `error`. The last four use the existing fallback, including HTTP 503 when strict moderation requires a missing verdict.
+
+The ordinary `python server.py` entry point and Railway configuration do not load these files. Local inference results do not establish that the hosted service runs a model.
+
 ## AI usage log
 
 | Date | Use | Evidence and outcome |
@@ -86,6 +99,8 @@ Ask uses the score snapshot taken when the question arrives. Its provider deadli
 | 21 Dec 2026 | Runtime AI design | [intelligence.py](intelligence.py) computes the eligible answers, commentary and highlights. The optional model selects allowed wording or a moderation verdict. With the example settings, local logic supplies the text and a local classifier and rules screen chat. |
 | 21 Dec 2026 | Earlier OpenRouter trial, reported in the project handoff | One Ask request to `openrouter/free` timed out at the former 1.6-second deadline. The application returned its local answer. The upstream HTTP 200 does not prove the application accepted any model text. |
 | 21 Dec 2026 | AI-assisted development and local verification | Codex helped implement and test the bounded Ask timeout and document the architecture. A loopback stub returned an allowed answer after two seconds while new balls arrived. Separate tests covered timeouts, invented statistics and quota enforcement. No external model was used for those tests. |
+| 22 Dec 2026 | Offline Qwen verification | Codex helped integrate and test local CPU inference. With a synthetic four, the real model selected a commentary line and a grounded top-scorer answer. An unsupported question was refused before inference. With a test identity, the model allowed one benign message and rejected one insult (HTTP 422). Other exploratory examples showed missed abuse. This small check does not establish moderation accuracy. |
+| 23 Dec 2026 | Chat moderation regression checks | Expanded the local rules for threats and obfuscated insults and added cricket phrases to the classifier's benign examples. API tests checked that blocked messages stayed out of storage and left the five-message quota intact. The offline model test also passed. The full local run passed 36 tests with one optional Redis skip. |
 
 For a provider audit, check the task and `provider=accepted` together in the server log and compare the output with the stored match snapshot. The `provider_calls` table records reserved attempts and outcomes. Skipped requests have no row. A plausible answer alone cannot distinguish fallback from a real model selection. See [STAGING.md](STAGING.md) for the verification procedure.
 

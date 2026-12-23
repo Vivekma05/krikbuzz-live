@@ -19,6 +19,7 @@ flowchart TD
     Worker --> AI["Grounding and moderation · intelligence.py"]
     API -->|Ask and chat| AI
     AI -.->|optional bounded request| Provider["provider.py · Chat Completions"]
+    AI -.->|offline launcher only| Local["local_ai.py · Qwen on CPU"]
     Tick -.->|optional change signal| Redis["Redis pub/sub · broker.py"]
     Redis -.->|refresh shared database view| Hub
 ```
@@ -53,6 +54,7 @@ The browser discards duplicates and closes the socket on a sequence gap. It retr
 
 ## AI and chat boundaries
 
+- The optional [offline launcher](local_ai.py) injects a local model instead of constructing the HTTP provider. Qwen scores one token per allowed label. A single executor thread runs inference, with at most three outstanding jobs including any timed-out jobs still finishing. When full, the launcher immediately returns the task fallback. This protects the event loop but can reduce AI coverage during bursts. Model data stays outside Git and local outcomes are logged separately from HTTP reservations.
 - [intelligence.py](intelligence.py) computes candidate lines from stored facts. Ask uses the snapshot at request time and refuses unsupported questions before contacting a model. The answer may be older than the visible score by the time it arrives. The summary ranks three fixed highlights by choosing the lead item.
 - [provider.py](provider.py) accepts only an exact allowed choice after trimming whitespace. It reserves an attempt before sending a request, enforcing a database-wide lifetime ceiling and rolling minute limit. A timeout still consumes the slot. Ask defaults to 10 seconds, other tasks to 1.6 seconds. Commentary and summaries run outside the delivery transaction.
 - Chat checks the five-message quota before moderation and again inside the insert transaction. Local rules and a character n-gram classifier can reject abuse with HTTP 422. An optional provider can veto other messages. Strict mode returns 503 when a required verdict is unavailable. Rejected messages never enter the chat stream.
@@ -63,5 +65,5 @@ The browser discards duplicates and closes the socket on a sequence gap. It retr
 | --- | --- |
 | One worker and a local WAL database | Transactions keep scoring and settlement consistent. SQLite serializes writers. Synchronous database work can delay the event loop. [hosting.py](hosting.py) requires a mounted volume on Railway. Health checks detect unavailable storage or a stale simulator on a worker. They do not establish long-term durability. |
 | Optional Redis notifications | A second hub on the same host can refresh sooner. Both processes must see the same SQLite file. A roughly 400 ms polling fallback covers missed signals. A secondary with `WORKER=0` cannot take over simulation. |
-| Bounded AI choices | Prevents arbitrary generated statistics at the cost of limited phrasing and question coverage. The small local moderation corpus can miss abuse or flag benign text. Real-provider acceptance remains unverified. |
+| Bounded AI choices | Prevents arbitrary generated statistics at the cost of limited phrasing and question coverage. Both the classifier and local LLM can miss abuse or flag benign text. Hosted provider acceptance remains unverified. |
 | Per-socket replay | Straightforward ordering and recovery. At 100,000 fans, expect connection limits, per-socket polling, repeated reads and JSON encoding to constrain one host. This is a projection. A larger deployment would need multiple gateways, shared transactional storage, bounded send queues and reusable encoded frames. The HTTP history endpoint also materializes all requested balls in memory. |

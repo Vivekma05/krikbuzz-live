@@ -363,7 +363,8 @@ async def enrich(app):
 
 
 async def lifecycle(app):
-    app[CLIENT] = Provider(app[DB])
+    if CLIENT not in app:
+        app[CLIENT] = Provider(app[DB])
     refresh(app)
     tasks = [asyncio.create_task(tick(app))]
     if app[WORKER]:
@@ -389,8 +390,10 @@ async def static(r):
     return web.FileResponse(ROOT/(r.match_info['asset'] or 'index.html'))
 
 
-def create(path='cricket.db',interval=2.3,worker=True,redis_url=None):
+def create(path='cricket.db',interval=2.3,worker=True,redis_url=None, *, local_ai=None):
     app = web.Application(middlewares=[errors],client_max_size=16384)
+    if local_ai is not None:
+        app[CLIENT] = local_ai
     app[DB] = connect(path)
     app[PATH] = path
     app[INTERVAL] = interval

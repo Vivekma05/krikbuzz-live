@@ -9,10 +9,19 @@ from sklearn.linear_model import LogisticRegression
 BAD = ('idiot moron stupid loser trash bastard scum fuck fucking shit asshole bitch '
        'dumbass fool clown prick douchebag cunt dickhead retard chutiya madarchod bhenchod asshole kys').split()
 TOXIC = [f'{prefix} {word}' for prefix in ('you are a','what a','this player is','') for word in BAD]
-TOXIC += ['kill yourself','go die','i hate you','i will kill you','you suck','piece of garbage']
+BLOCKED_PHRASES = ['kill yourself','go die','i hate you','i will kill you','you suck','piece of garbage']
+TOXIC += BLOCKED_PHRASES
+THREAT = re.compile(
+    r"\b(?:i|we) (?:will|ll|am going to|re going to|are going to) "
+    r"(?:hurt|attack|stab|kill|punch) (?:you|him|her|them|your (?:family|face|head))\b"
+    r"|\bbreak (?:your|his|her|their) (?:legs?|arms?|neck|jaw)\b"
+    r"|\b(?:hope|wish) (?:you|he|she|they|your family) (?:die|dies|were dead)\b"
+)
 CLEAN = ['great shot','nice batting','what a catch','what a ball','good luck','hello',
          'you are a star','bad shot','come on india','let us win','how many runs',
-         'six','this player is great','well done','wow','hi','go team','class']
+         'six','this player is great','well done','wow','hi','go team','class',
+         'what a delivery','what a six','what a boundary','what a shot',
+         'attack the bowling','i will attack your bowling','break the partnership']
 vector = TfidfVectorizer(analyzer='char_wb', ngram_range=(2,5))
 model = LogisticRegression(C=12, class_weight='balanced').fit(
     vector.fit_transform(TOXIC+CLEAN), [1]*len(TOXIC)+[0]*len(CLEAN))
@@ -20,8 +29,11 @@ model = LogisticRegression(C=12, class_weight='balanced').fit(
 
 async def abusive(client, text):
     clean = unicodedata.normalize('NFKC', text).lower().translate(str.maketrans('01345@','oieasa'))
-    words = ' '.join(re.findall(r'\w+',clean))
-    if set(words.split()).intersection(BAD) or any(x in words for x in TOXIC[-6:]):
+    clean = ''.join(c for c in clean if unicodedata.category(c) != 'Cf')
+    words = ' '.join(re.findall(r'[^\W_]+',clean))
+    if THREAT.search(words):
+        return True
+    if set(words.split()).intersection(BAD) or any(x in words for x in BLOCKED_PHRASES):
         return True
     if model.predict_proba(vector.transform([words]))[0,1] > .61:
         return True
@@ -47,8 +59,10 @@ def phrases(b):
 
 async def commentary(client,b):
     options = phrases(b)
+    facts = {key: b[key] for key in ('batter', 'event', 'runs', 'wicket', 'legal')}
+    facts['batterRuns'] = b['scores'][b['batter']]
     return await client.choose('commentary', 'Pick the best cricket commentary line for this delivery.',
-                               str(b), options, options[b['seq']%2], seq=b['seq'])
+                               str(facts), options, options[b['seq']%2], seq=b['seq'])
 
 
 async def summary(client, b, best):

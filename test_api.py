@@ -89,11 +89,23 @@ class Contract(unittest.IsolatedAsyncioTestCase):
         await self.login()
         ws = await self.client.ws_connect('/ws?matchId=demo&since=0')
         await self.post('chat',422,text='you are an idiot')
+        await self.post('chat',422,text='I will hurt you and your family')
         for _ in range(5):
             await self.post('chat',text='Great shot!')
         await self.post('chat',429,text='Great shot!')
         self.assertEqual((await self.receive(ws,'chat'))['text'],'Great shot!')
         await ws.close()
+
+    async def test_chat_safety_and_cricket_language(self):
+        await self.login()
+        for text in ("I'll punch your face", 'They should break his legs',
+                     'I hope your family dies', 'you are an id\u200biot', 'you_moron'):
+            await self.post('chat',422,text=text)
+        self.assertEqual(self.db.execute('SELECT count(*) FROM chat').fetchone()[0], 0)
+        for text in ('What a delivery!', 'Break the partnership', 'I will attack your bowling',
+                     'Poor batting today', 'What a catch!'):
+            await self.post('chat',text=text)
+        await self.post('chat',429,text='Great shot!')
 
     async def test_provider(self):
         async def fake(r):

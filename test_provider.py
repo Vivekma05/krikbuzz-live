@@ -9,8 +9,9 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from cricket import advance, connect
-from intelligence import ask, commentary, summary, abusive, phrases
-from provider import Provider, request_timeout
+from intelligence import ask, commentary, summary, abusive
+from match_language import generate
+from provider import FREE_MODEL, FREE_URL, Provider, request_timeout
 
 
 class Limits(unittest.IsolatedAsyncioTestCase):
@@ -31,6 +32,8 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         api.router.add_post('/chat/completions', fake)
         stub = await self.enterAsyncContext(TestServer(api))
         self.enterContext(patch.dict(os.environ, {
+            'RAILWAY_PROJECT_ID':'', 'RAILWAY_ENVIRONMENT_ID':'', 'LLM_FREE_ONLY':'0',
+            'LLM_MODEL':'stub',
             'LLM_BASE_URL':str(stub.make_url('/')), 'LLM_API_KEY':'test', 'LLM_CALL_LIMIT':'3',
             'LLM_RPM':'40', 'LLM_STRICT_MODERATION':'0', 'LLM_TASKS':'ask,commentary,summary,moderation'
         }))
@@ -40,6 +43,45 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         self.client = Provider(self.db)
         self.addAsyncCleanup(self.client.close)
         self.ball = advance({}, '4')
+
+    async def test_railway_only_allows_free_router(self):
+        os.environ.update(RAILWAY_PROJECT_ID='test', LLM_FREE_ONLY='0')
+        with patch.object(self.client.http, 'post') as post:
+            for url, model in ((FREE_URL, 'paid'), (FREE_URL + '/other', FREE_MODEL)):
+                os.environ.update(LLM_BASE_URL=url, LLM_MODEL=model)
+                await commentary(self.client, self.ball)
+            post.assert_not_called()
+            self.assertEqual(self.db.execute('SELECT count(*) FROM provider_calls').fetchone()[0], 0)
+            os.environ.update(LLM_BASE_URL=FREE_URL, LLM_MODEL=FREE_MODEL)
+            post.return_value.__aenter__.return_value.status = 429
+            await commentary(self.client, self.ball)
+            await commentary(self.client, self.ball)
+            post.assert_called_once()
+            self.assertEqual(post.call_args.args[0], FREE_URL + '/chat/completions')
+            self.assertEqual(post.call_args.kwargs['json']['model'], FREE_MODEL)
+            self.assertFalse(post.call_args.kwargs['allow_redirects'])
+
+    async def test_free_rolling_budgets(self):
+        def reserve(task):
+            return self.client.reserve(task, None, 100, 40, free_only=True)[1]
+
+        with patch('provider.time.time', return_value=100000) as clock:
+            self.assertIsNone(reserve('commentary'))
+            self.assertEqual(reserve('commentary'), 'spacing')
+            self.assertIsNone(reserve('summary'))
+            for _ in range(18):
+                self.assertIsNone(reserve('ask'))
+            self.assertEqual(reserve('moderation'), 'rate')
+            clock.return_value += 61
+            for _ in range(2):
+                self.assertIsNone(reserve('ask'))
+            self.assertEqual(reserve('ask'), 'daily_limit')
+            self.assertIsNone(reserve('moderation'))
+            clock.return_value = 110800
+            self.assertIsNone(reserve('commentary'))
+            self.assertEqual(reserve('summary'), 'spacing')
+            clock.return_value = 186401
+            self.assertIsNone(reserve('ask'))
 
     async def test_ask_timeout_configuration(self):
         os.environ.pop('LLM_ASK_TIMEOUT_SECONDS', None)
@@ -90,7 +132,7 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.requests), 3)
         self.assertTrue(all(req['max_tokens']==48 for req in self.requests))
         self.assertEqual(answers.count('Four for Arjun!'), 3)
-        self.assertTrue(set(answers).issubset(phrases(self.ball)))
+        self.assertEqual(answers.count(generate(self.ball)), 12)
         self.assertEqual(self.db.execute(
             "SELECT count(*) FROM provider_calls WHERE outcome='accepted'").fetchone()[0], 3)
         self.db.close()
@@ -107,7 +149,7 @@ class Limits(unittest.IsolatedAsyncioTestCase):
         os.environ['LLM_RPM'] = '1'
         self.status = 429
         for _ in range(2):
-            self.assertIn(await commentary(self.client, self.ball), phrases(self.ball))
+            self.assertEqual(await commentary(self.client, self.ball), generate(self.ball))
         self.assertEqual(len(self.requests), 1)
         with self.db:
             self.db.execute('UPDATE provider_calls SET ts=ts-61')
@@ -121,5 +163,5 @@ class Limits(unittest.IsolatedAsyncioTestCase):
     async def test_accounting_failure_prevents_dispatch(self):
         with self.db:
             self.db.execute('DROP TABLE provider_calls')
-        self.assertIn(await commentary(self.client, self.ball),phrases(self.ball))
+        self.assertEqual(await commentary(self.client, self.ball), generate(self.ball))
         self.assertEqual(self.requests, [])

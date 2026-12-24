@@ -1,10 +1,12 @@
 """Constrained generation. Provider output is never rendered directly."""
+import asyncio
 import os
 import re
 import unicodedata
 
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.linear_model import LogisticRegression
+from match_language import generate
 
 BAD = ('idiot moron stupid loser trash bastard scum fuck fucking shit asshole bitch '
        'dumbass fool clown prick douchebag cunt dickhead retard chutiya madarchod bhenchod asshole kys').split()
@@ -61,8 +63,11 @@ async def commentary(client,b):
     options = phrases(b)
     facts = {key: b[key] for key in ('batter', 'event', 'runs', 'wicket', 'legal')}
     facts['batterRuns'] = b['scores'][b['batter']]
-    return await client.choose('commentary', 'Pick the best cricket commentary line for this delivery.',
-                               str(facts), options, options[b['seq']%2], seq=b['seq'])
+    selected = await client.choose('commentary', 'Pick the best cricket commentary line for this delivery.',
+                                   str(facts), options, None, seq=b['seq'])
+    if selected in options:
+        return selected
+    return await asyncio.to_thread(generate, b)
 
 
 async def summary(client, b, best):

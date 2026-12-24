@@ -12,6 +12,7 @@ The original feature checks below are from 21 December 2026. **Hosted LLM accept
 | --- | --- |
 | Accounts and roles | Local contract tests covered signup, login, logout, fan restrictions and admin simulation. |
 | Scoring and replay | Local tests covered extras, wickets, innings rollover, replay during writes and restart with temporary storage. Railway restart persistence still needs a check against saved historical balls. |
+| Backup and recovery | A [local restore rehearsal](STAGING.md#sqlite-backup-and-restore-rehearsal) checked a live SQLite snapshot, a fan login and session, settled prediction points, chat, pending commentary, replay and the next live ball. No hosted backup was taken. |
 | Live delivery | A two-process loopback run received 250/250 live balls across 50 clients, with 136 ms maximum delay and 50 successful cross-port reconnects. The project handoff reports 1,000/1,000 live receipts and 150/150 replays on one public route with AI disabled, before the Ask change. |
 | Predictions and leaderboard | Local tests covered lock timing, concurrent duplicate picks, bucket scoring and live leaderboard updates. |
 | Chat and AI | Broadcast, rate limits, abuse rejection, local answers, three highlights and delayed or invalid provider responses were exercised locally. See the AI usage log below for the distinction between stubs and real calls. |
@@ -70,7 +71,8 @@ Signup always assigns fan. The API checks current roles in SQLite on each protec
 | LLM_BASE_URL | https://api.openai.com/v1, without /chat/completions |
 | LLM_MODEL | gpt-4o-mini for compatibility. Select a currently available model explicitly on staging |
 | LLM_CALL_LIMIT | 0 disables all remote calls. Positive values cap lifetime attempts per database |
-| LLM_RPM | 40 attempts in a rolling 60 seconds |
+| LLM_RPM | 40 attempts in a rolling 60 seconds, capped at 20 in free-only mode |
+| LLM_FREE_ONLY | Set to 1 to require the [free router and daily quotas](STAGING.md#real-provider-acceptance-gate). Enforced automatically when Railway project or environment IDs are present or the model is openrouter/free. Other local configurations default to 0. |
 | LLM_TASKS | commentary,summary,ask,moderation |
 | LLM_ASK_TIMEOUT_SECONDS | 10 by default. Accepts 2 to 12 seconds inclusive, including decimals |
 | LLM_STRICT_MODERATION | 0 uses local classification if the provider is unavailable. 1 requires a provider verdict |
@@ -78,6 +80,12 @@ Signup always assigns fan. The API checks current roles in SQLite on each protec
 Supply the API key through the environment or secret manager. No dotenv loader. Enabling it sends ball data, eligible questions and chat text to the selected provider. Each attempt requests at most 48 output tokens. All tasks share the same persistent cap. The simulator can exhaust a small cap within minutes. Public deployment needs additional request quotas, monitoring, TLS, backups and a supervised worker.
 
 Ask uses the score snapshot taken when the question arrives. Its provider deadline covers connection through reading the response. Live balls continue during the wait, so the answer may describe an earlier delivery. An invalid timeout setting skips Ask dispatch without consuming a slot. Timeouts and unapproved answers consume a slot and return the original computed fact without retrying. Commentary, summary and moderation each retain a 1.6-second provider deadline.
+
+## Free commentary on every ball
+
+Run `python server.py` with the standard requirements and `LLM_CALL_LIMIT=0`. No API key, model download or GPU is needed. [match_language.py](match_language.py) trains a small neural next-word model at startup on original cricket examples. It combines a play description with a grounded detail about the score, batter, extras or over. The vocabulary is deliberately narrow. This is a domain-specific model, not a general-purpose LLM.
+
+The worker uses the neural model whenever no optional model selection is available. The separate Qwen launcher still prefers Qwen. To keep commentary local while testing HTTP Ask, set `LLM_TASKS=ask`. The [hosting checklist](STAGING.md#railway-continuity-checklist) explains availability and disk limits.
 
 ## Offline inference
 
@@ -87,6 +95,8 @@ Run `python local_ai.py` from the repository root to use a local Qwen2.5-0.5B-In
 2. Create `.local-model` beside [local_ai.py](local_ai.py). Save [model_int8.onnx](https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/22942cb7d7ba4cc81bb4673549ca4d4614469b5e/onnx/model_int8.onnx) and [tokenizer.json](https://huggingface.co/onnx-community/Qwen2.5-0.5B-Instruct/resolve/22942cb7d7ba4cc81bb4673549ca4d4614469b5e/tokenizer.json) directly inside it. Together these files are about 519 MB. Git ignores this directory. The launcher checks both SHA-256 digests before loading. Missing or mismatched files stop startup.
 3. Start the launcher and open http://127.0.0.1:3000. Wait for a ball, ask “Who is the top scorer?” and check the console for `task=commentary` and `task=ask` with `local=accepted`. Fan chat first passes the existing rules and classifier. A local block can return 422 before the LLM runs.
 4. To exercise the model in tests, set `TEST_LOCAL_AI=1` in the test process environment and run `python -m unittest -v test_local_ai`. Without that flag the tests skip the model files.
+
+See the [free hosting candidate and verification steps](STAGING.md#free-hosting-candidate-for-offline-ai). Hosted inference remains unverified.
 
 The model scores the next token among allowed labels. The server supplies every candidate sentence and statistic. It uses the selected label to choose wording or a chat verdict. The model can misclassify abuse. Do not rely on it as the only moderation layer. The optional launcher never constructs the HTTP provider. Remote call caps and `provider_calls` apply only to the HTTP path. Local decisions appear in the console as `local=accepted`, `busy`, `timeout`, `invalid` or `error`. The last four use the existing fallback, including HTTP 503 when strict moderation requires a missing verdict.
 
@@ -101,6 +111,8 @@ The ordinary `python server.py` entry point and Railway configuration do not loa
 | 21 Dec 2026 | AI-assisted development and local verification | Codex helped implement and test the bounded Ask timeout and document the architecture. A loopback stub returned an allowed answer after two seconds while new balls arrived. Separate tests covered timeouts, invented statistics and quota enforcement. No external model was used for those tests. |
 | 22 Dec 2026 | Offline Qwen verification | Codex helped integrate and test local CPU inference. With a synthetic four, the real model selected a commentary line and a grounded top-scorer answer. An unsupported question was refused before inference. With a test identity, the model allowed one benign message and rejected one insult (HTTP 422). Other exploratory examples showed missed abuse. This small check does not establish moderation accuracy. |
 | 23 Dec 2026 | Chat moderation regression checks | Expanded the local rules for threats and obfuscated insults and added cricket phrases to the classifier's benign examples. API tests checked that blocked messages stayed out of storage and left the five-message quota intact. The offline model test also passed. The full local run passed 36 tests with one optional Redis skip. |
+| 23 Dec 2026 | Local commentary | Codex helped build a small constrained neural language model. The storage probe generated lines for 50,000 simulated deliveries with no remote requests. Hosted performance remains unverified. |
+| 24 Dec 2026 | Recovery tests | Codex helped implement SQLite snapshot checks and a restore rehearsal using temporary data. The restored worker completed five pending lines and retained the existing commentary. The local suite passed 45 tests with one optional Redis skip. |
 
 For a provider audit, check the task and `provider=accepted` together in the server log and compare the output with the stored match snapshot. The `provider_calls` table records reserved attempts and outcomes. Skipped requests have no row. A plausible answer alone cannot distinguish fallback from a real model selection. See [STAGING.md](STAGING.md) for the verification procedure.
 
@@ -121,10 +133,12 @@ Use JSON request bodies. Signup, login and Ask are public. Send `Authorization: 
 | GET /api/matches/demo/predictions | current user's pending bucket |
 | GET /api/matches/demo/leaderboard | top 100 by cumulative points, ties ordered by user ID |
 | POST /api/matches/demo/chat | text up to 300 characters. 422 for rejected abuse, 429 after five accepted messages in a rolling ten seconds, 503 when required moderation is unavailable |
-| POST /api/matches/demo/ask | question → answer |
+| POST /api/matches/demo/ask | question → answer. When a ball exists, response headers identify the snapshot used. |
 | POST /api/matches/demo/simulate | admin only, empty body → one extra delivery |
 
 A ball frame contains type `ball`, seq, ts (Unix seconds), innings, over, event, runs (delivery including extras), wicket, legal, batter, scores, overRuns and cumulative score with runs, wickets, legalBalls, overs and runRate. Commentary can initially be null. Separate `commentary` frames reference that ball by seq. `chat` uses message IDs. `state` carries nextOver, leaderboard, latest summary and lastBall. Only advance the cursor for ball frames. Chat joins include the latest 40 messages.
+
+Ask returns the same JSON body shape even when no deliveries exist. For a nonempty innings, `X-Krikbuzz-Team`, `X-Krikbuzz-Innings` and `X-Krikbuzz-Seq` refer to the last stored ball when the server took the snapshot. The browser labels the answer with that team, cycle, innings and delivery. If multiple questions are in flight, only the latest submission can update the answer.
 
 ## Walkthrough
 
@@ -132,9 +146,9 @@ A ball frame contains type `ball`, seq, ts (Unix seconds), innings, over, event,
 
 **What locks a pick?** An over starts on its first delivery, including a wide. A write transaction checks the next eligible one-based innings and over against the latest committed ball. The primary key enforces one pick per user and target. Stale or duplicate picks receive 409. During over five the next target is over one of the following innings. Ten wickets end an innings early. Picks for overs never played earn nothing. Settlement gives 10, 3 or 0 according to bucket distance. Wides and no-balls here are single extras only. W is a legal dismissal. Only legal balls advance the over, and run rate is total runs times six divided by legal balls, or zero before any legal delivery. Overs use quotient and remainder, never decimal arithmetic.
 
-**How are invented stats prevented?** The model selects from a closed set of server-rendered lines. An exact allowlist check discards any other text. Commentary uses only that delivery's persisted snapshot and is added asynchronously by a restartable pending-row scan. The final report has three facts about the leading batter, highest scoring over and run rate. The model chooses the lead highlight. Ask recognizes bounded current-innings intents for score, wickets, overs, top scorer, rate, this over and last ball. It computes facts from stored data before offering verified wording. Ties show the first leader. Unsupported queries are refused before model access. This limits variety and paraphrase coverage. Without a provider or on failure, commentary, answers and summaries are deterministic. Moderation combines normalized terms, a small local character n-gram logistic regression trained on in-code examples, and an optional provider veto. The tiny local corpus can miss abuse and flag harmless text. It has no production accuracy claim.
+**How are invented stats prevented?** The local decoder restricts words to valid cricket phrases and fills slots from the stored ball. Optional providers select from a closed set of server-rendered lines. An exact allowlist check discards any other text. Commentary uses only that delivery's persisted snapshot and is added asynchronously by a restartable pending-row scan. The final report has three facts about the leading batter, highest scoring over and run rate. The model chooses the lead highlight. Ask recognizes bounded current-innings intents for score, wickets, overs, top scorer, rate, this over and last ball. It computes facts from stored data before offering verified wording. Ties show the first leader. Unsupported queries are refused before model access. This limits variety and paraphrase coverage. Without an accepted provider result, the neural decoder handles commentary and the server computes answers and summaries. Moderation combines normalized terms, a small local character n-gram logistic regression trained on in-code examples, and an optional provider veto. The tiny local corpus can miss abuse and flag harmless text. It has no production accuracy claim.
 
-**What breaks first at 100,000 fans?** Expect socket and file descriptor limits first on an untuned host, then per-socket polling, SQLite reads and repeated JSON serialization on the event loop. A 600-byte ball alone costs about 60 MB per broadcast before additional state, TLS and chat. Shard connections over gateways, encode each frame once per hub, bound queues, disconnect laggards to resume by cursor and protect against reconnect storms. Move the durable log and writes to a shared transactional database with an ordered outbox. Cache leaderboard projections and paginate historical reads. The current full-history endpoint consumes memory proportional to all returned deliveries. Add retention and archival policies before sustained use.
+**What breaks first at 100,000 fans?** Expect socket and file descriptor limits first on an untuned host, then per-socket polling, SQLite reads and repeated JSON serialization on the event loop. A 600-byte ball alone costs about 60 MB per broadcast before additional state, TLS and chat. Shard connections over gateways, encode each frame once per hub, bound queues, disconnect laggards to resume by cursor and protect against reconnect storms. Move the durable log and writes to a shared transactional database with an ordered outbox. Cache leaderboard projections and paginate historical reads. HTTP history streams in batches of 128. Full replay still costs bandwidth and clients parsing the entire response need memory proportional to its size. See the [storage measurements and optional backup conversion](STAGING.md#storage-estimate-for-a-continuous-run).
 
 ## Two local instances
 
@@ -156,6 +170,8 @@ python smoke.py
 ```
 
 Tests use temporary databases and disable external AI. Set TEST_REDIS_URL to an isolated Redis URL for the optional pub/sub test and Redis-backed load run. The pub/sub test disables secondary polling. The load harness launches two real server processes, times 50 fans over five live balls, drops them for 5.2 seconds and reconnects each through the other process. Times use the same machine clock from delivery creation to received JSON. The smoke test needs Playwright for Python and Chromium on PATH. It checks mobile interactions, offline reload, reconnection and desktop overflow. The provider tests use a local HTTP stub, including a slow response and an invented statistic.
+
+If Chromium is outside PATH, set `CHROMIUM_PATH` to the full path of an existing Chrome or Chromium executable. The smoke test checks keyboard access to Ask, the account dialog and leaderboard, widths of 320, 360 and 1280 pixels, and delayed replies across innings and overlapping questions. For manual testing, use Tab to reach the skip link, Enter to focus Ask and Escape to leave the account dialog. Check announcements with a real screen reader as a separate step.
 
 The local suite at `48289c2` passed 29 tests and skipped the optional Redis test on Windows with Python 3.11.9, aiohttp 3.14.1 and scikit-learn 1.9.0. That run used installed versions different from the project pins. The browser smoke run used installed Chrome with an executable-path override.
 

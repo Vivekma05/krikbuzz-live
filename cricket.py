@@ -34,9 +34,35 @@ def connect(path):
     return db
 
 
+# Frozen on-disk layout for demo deliveries. Keep the original values, including
+# strike order, batter insertion order and rounded rate, independent of future rules.
+V1_FIELDS = ('seq', 'ts', 'innings', 'team', 'over', 'event', 'runs', 'legal',
+             'wicket', 'batter', 'pair', 'scores', 'overRuns', 'complete', 'ended',
+             'legalBalls', 'wickets', 'total')
+
+
+def encode_ball(ball):
+    values = [ball[field] for field in V1_FIELDS]
+    return json.dumps([1, *values, ball['score']['runRate']], separators=(',', ':'))
+
+
+def decode_ball(data):
+    values = json.loads(data)
+    if isinstance(values, dict):
+        return values  # Original full JSON snapshots stay readable.
+    if not isinstance(values, list) or len(values) != len(V1_FIELDS)+2 or values[0] != 1:
+        raise ValueError('Unknown delivery format')
+    ball = dict(zip(V1_FIELDS, values[1:-1], strict=True))
+    overs, remainder = divmod(ball['legalBalls'], 6)
+    ball.update(type='ball', matchId='demo', score=dict(
+        runs=ball['total'], wickets=ball['wickets'], legalBalls=ball['legalBalls'],
+        overs=f'{overs}.{remainder}', runRate=values[-1]))
+    return ball
+
+
 def latest(db):
     row = db.execute('SELECT data FROM balls ORDER BY seq DESC LIMIT 1').fetchone()
-    return json.loads(row[0]) if row else {}
+    return decode_ball(row[0]) if row else {}
 
 
 def target(ball):
@@ -94,7 +120,7 @@ def deliver(db, event, interval=0):
             return
         ball = advance(prev, event)
         db.execute('INSERT INTO balls(seq,data) VALUES(?,?)',
-                   (ball['seq'], json.dumps(ball)))
+                   (ball['seq'], encode_ball(ball)))
         if ball['complete']:
             for bucket in BUCKETS:
                 db.execute('UPDATE picks SET points=? WHERE innings=? AND over=? AND bucket=?',

@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import tempfile
 import time
@@ -10,6 +11,7 @@ from aiohttp import web
 from server import create, DB, CLIENT
 from cricket import deliver
 from intelligence import commentary, ask
+from match_language import generate
 
 BASE = '/api/matches/demo/'
 
@@ -152,13 +154,26 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             while not (report := (await self.get('/api/matches'))[0]['summary']):
                 await asyncio.sleep(.05)
         self.assertEqual(len(report['highlights']),3)
-        self.assertTrue(all(b['commentary'] for b in (await self.get(BASE+'balls'))['balls']))
+        stored = (await self.get(BASE+'balls'))['balls']
+        self.assertEqual(len(stored), 30)
+        for ball in stored:
+            self.assertEqual(ball['commentary'], generate(ball))
+        self.assertEqual(self.db.execute('SELECT count(*) FROM provider_calls').fetchone()[0], 0)
         self.assertEqual(deliver(self.db,'0')['innings'],2)
 
     async def test_replay_across_batches_and_restart(self):
+        snapshots = []
         for _ in range(275):
-            deliver(self.db,'1')
+            snapshots.append(deliver(self.db,'1'))
+        with self.db:
+            self.db.executemany('UPDATE balls SET data=? WHERE seq=?',
+                                [(json.dumps(b), b['seq']) for b in snapshots[:130]])
         async with TestClient(TestServer(create(self.path,0))) as restarted:
+            snapshot = (await self.get(BASE+'balls?since=0'))['balls']
+            for item in snapshot:
+                item.pop('commentary')
+            self.assertEqual(snapshot, snapshots)
+            self.assertEqual(await self.get(BASE+'balls?since=275'), {'balls':[]})
             ws = await restarted.ws_connect('/ws?matchId=demo&since=7')
             for expected in range(8,277):
                 if expected==90:
@@ -211,7 +226,8 @@ class Contract(unittest.IsolatedAsyncioTestCase):
             deliver(self.db, '4')
             ws = await self.client.ws_connect('/ws?matchId=demo&since=1')
             async with asyncio.TaskGroup() as tasks:
-                question = tasks.create_task(self.post('ask', question='Who is the top scorer?'))
+                question = tasks.create_task(self.client.post(
+                    BASE+'ask', json={'question':'Who is the top scorer?'}))
                 await asyncio.wait_for(started.wait(), 2)
                 async with asyncio.timeout(1):
                     for seq in (2, 3):
@@ -219,11 +235,22 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                         self.assertEqual((await self.receive(ws, 'ball'))['seq'], seq)
                 self.assertFalse(question.done())
             await ws.close()
-            self.assertEqual(question.result(), {'answer':answer})
+            response = question.result()
+            self.assertEqual(response.status, 200)
+            self.assertEqual(await response.json(), {'answer':answer})
+            self.assertEqual(response.headers['X-Krikbuzz-Seq'], '1')
+            self.assertEqual(response.headers['X-Krikbuzz-Innings'], '1')
+            self.assertEqual(response.headers['X-Krikbuzz-Team'], 'India')
             self.assertEqual(await self.post('ask', question='Who is the top scorer?'),
                              {'answer':'Arjun leads with 16 runs.'})
             self.assertEqual([r[0] for r in self.db.execute('SELECT outcome FROM provider_calls')],
                              ['accepted'])
+
+    async def test_ask_before_first_ball(self):
+        response = await self.client.post(BASE+'ask', json={'question':'score'})
+        self.assertEqual(response.status, 200)
+        self.assertIn('can’t', (await response.json())['answer'])
+        self.assertNotIn('X-Krikbuzz-Seq', response.headers)
 
     async def test_race_and_live_board(self):
         await self.login()

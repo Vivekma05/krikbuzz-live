@@ -11,12 +11,11 @@ from pathlib import Path
 
 from aiohttp import web
 from provider import Provider, LOG as provider_log
-from cricket import BUCKETS, connect, latest, deliver, target
+from cricket import BUCKETS, connect, decode_ball, latest, deliver, target
 from hosting import database_path, listener
 from intelligence import abusive, ask, commentary, summary
 
 DB = web.AppKey('db')
-PATH = web.AppKey('path')
 SIGNAL = web.AppKey('signal')
 SOCKETS = web.AppKey('sockets')
 HASH_SLOTS = web.AppKey('hash_slots')
@@ -148,24 +147,34 @@ def since(r):
     return int(n)
 
 
-def history(db, cursor, batch=False):
-    sql = 'SELECT data,line FROM balls WHERE seq>? ORDER BY seq'
-    return [dict(json.loads(b),commentary=line)
-            for b,line in db.execute(sql+(' LIMIT 128' if batch else ''),(cursor,))]
+def history(db, cursor, through=2**63-1):
+    return [dict(decode_ball(b),commentary=line) for b,line in db.execute(
+        'SELECT data,line FROM balls WHERE seq>? AND seq<=? ORDER BY seq LIMIT 128',
+        (cursor, through))]
 
 
 @routes.get('/api/matches/demo/balls')
 async def balls(r):
-    result = await asyncio.to_thread(read_history,r.app[PATH],since(r))
-    return web.Response(body=result,content_type='application/json')
-
-
-def read_history(path,cursor):
-    db = sqlite3.connect(path)
-    try:
-        return json.dumps(dict(balls=history(db,cursor))).encode()
-    finally:
-        db.close()
+    cursor = since(r)
+    db = r.app[DB]
+    # Freeze the upper sequence, but release the read cursor before every
+    # network write so slow readers don't hold WAL checkpoints open.
+    through = db.execute('SELECT coalesce(max(seq),0) FROM balls').fetchone()[0]
+    response = web.StreamResponse(headers={'Content-Type':'application/json'})
+    await response.prepare(r)
+    await response.write(b'{"balls":[')
+    separator = b''
+    while cursor < through:
+        batch = history(db, cursor, through)
+        if not batch:
+            raise RuntimeError('Delivery history changed during read')
+        await response.write(separator + json.dumps(batch, separators=(',', ':'))[1:-1].encode())
+        separator = b','
+        cursor = batch[-1]['seq']
+        await asyncio.sleep(0)
+    await response.write(b']}')
+    await response.write_eof()
+    return response
 
 
 def board(db):
@@ -231,7 +240,15 @@ async def chat(r):
 
 @routes.post('/api/matches/demo/ask')
 async def question(r):
-    return reply(dict(answer=await ask(r.app[CLIENT], latest(r.app[DB]),field(r,'question'))))
+    snapshot = latest(r.app[DB])
+    answer = await ask(r.app[CLIENT], snapshot, field(r,'question'))
+    # Keep the JSON contract stable even if another innings starts during inference.
+    headers = {'Cache-Control': 'no-store'}
+    if snapshot:
+        headers['X-Krikbuzz-Seq'] = str(snapshot['seq'])
+        headers['X-Krikbuzz-Innings'] = str(snapshot['innings'])
+        headers['X-Krikbuzz-Team'] = snapshot['team']
+    return reply(dict(answer=answer), headers=headers)
 
 
 def roll():
@@ -258,7 +275,7 @@ async def stream(ws,app,cursor):
             continue
         revision = app[SIGNAL]['revision']
         while True:
-            batch = history(db,cursor,True)
+            batch = history(db,cursor)
             for b in batch:
                 await ws.send_json(b)
                 cursor = b['seq']
@@ -337,7 +354,7 @@ async def enrich(app):
             if not row:
                 await asyncio.sleep(.1)
                 continue
-            b = json.loads(row[0])
+            b = decode_ball(row[0])
             line = await commentary(app[CLIENT],b)
             report = None
             if b['ended']:
@@ -345,7 +362,7 @@ async def enrich(app):
                     'SELECT data FROM balls WHERE seq<=? ORDER BY seq DESC',(b['seq'],))
                 overs = []
                 for data, in recent:
-                    item = json.loads(data)
+                    item = decode_ball(data)
                     if item['innings'] != b['innings']:
                         break
                     if item['complete']:
@@ -395,7 +412,6 @@ def create(path='cricket.db',interval=2.3,worker=True,redis_url=None, *, local_a
     if local_ai is not None:
         app[CLIENT] = local_ai
     app[DB] = connect(path)
-    app[PATH] = path
     app[INTERVAL] = interval
     app[SIGNAL] = dict(dirty=asyncio.Event())
     app[SOCKETS] = set()

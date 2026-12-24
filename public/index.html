@@ -7,6 +7,7 @@
 <link rel="stylesheet" href="/style.css">
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="icon" href="/icon.svg">
+<a class="skip" href="#question">Skip to Ask the match</a>
 <header><div class="wrap"><img src="/icon.svg" alt="" width="36"><strong>Krikbuzz <i>Live</i></strong>
 <button id="alerts" hidden>Wicket alerts</button><button id="account">Sign in</button></div></header>
 <main class="wrap">
@@ -29,34 +30,34 @@
 <path d="M-19 -64Q15 0 -19 64 M-8 -66Q26 0 -8 66" stroke="#fff3db" stroke-width="4" stroke-dasharray="5 3" fill="none"/>
 </g></svg>
 <h1 id="teams">India <small>vs</small> Australia</h1>
-<div id="score" aria-live="polite">—</div>
+<div id="score" aria-live="polite" aria-atomic="true">—</div>
 <div id="rate">Waiting for the first ball</div>
-<div id="strip" aria-label="This over"></div>
+<div id="strip" role="group" aria-label="This over"></div>
 </section>
 <p class="cycle-note">The demo repeats after both teams bat. Each innings starts at zero. Leaderboard points carry over.</p>
 <div class="layout">
 <div>
 <section id="predict"><div class="eyebrow">PREDICT & WIN <span id="points">10 pts exact · 3 adjacent</span></div>
 <h2 id="prompt">Loading predictions…</h2>
-<div class="choices"><button>0-5</button><button>6-10</button><button>11+</button></div>
+<div class="choices" role="group" aria-labelledby="prompt"><button>0-5</button><button>6-10</button><button>11+</button></div>
 <div id="pick" role="status"></div></section>
-<nav aria-label="Match views"><button aria-pressed="true" data-view="feed">Live feed</button><button data-view="batting">Scorecard</button><button data-view="leaders">Leaderboard</button></nav>
-<section id="feed">Waiting for deliveries…</section>
-<section id="batting" hidden></section>
-<section id="leaders" hidden>Scores appear after the first prediction settles.</section>
+<nav aria-label="Match views"><button aria-pressed="true" data-view="feed" aria-controls="feed">Live feed</button><button aria-pressed="false" data-view="batting" aria-controls="batting">Scorecard</button><button aria-pressed="false" data-view="leaders" aria-controls="leaders">Leaderboard</button></nav>
+<section id="feed" tabindex="0" aria-label="Live feed">Waiting for deliveries…</section>
+<section id="batting" tabindex="0" aria-label="Batting scorecard" hidden>Waiting for the first ball…</section>
+<section id="leaders" tabindex="0" aria-label="Leaderboard" hidden>Scores appear after the first prediction settles.</section>
 </div>
 <aside>
 <section><h2>✧ Ask the match</h2>
-<form id="ask"><input aria-label="Match question" placeholder="Who is the top scorer?" maxlength="300" required><button id="voice" type="button" hidden>Voice</button><button aria-label="Ask">→</button></form>
-<p id="answer" role="status">Try “run rate” or “last ball”.</p></section>
-<section><h2>Fan chat</h2><div id="messages" role="log" aria-label="Fan messages">Start the conversation.</div>
+<form id="ask"><input id="question" aria-label="Match question" placeholder="Who is the top scorer?" maxlength="300" required><button id="voice" type="button" hidden>Voice</button><button aria-label="Ask">→</button></form>
+<p id="answer" role="status" aria-atomic="true">Try “run rate” or “last ball”.</p></section>
+<section><h2>Fan chat</h2><div id="messages" tabindex="0" role="log" aria-label="Fan messages">Start the conversation.</div>
 <form id="chat"><input aria-label="Chat message" placeholder="Say something…" maxlength="300" required><button>Send</button></form></section>
 <section id="summary" hidden></section>
 </aside></div>
 <p id="offline-note">A connection is required to reload this scorecard.</p>
 </main>
-<dialog><form id="auth"><h2>Sign in</h2><input type="email" placeholder="Email" aria-label="Email" required>
-<input type="password" minlength="8" placeholder="Password · 8+ characters" aria-label="Password" required>
+<dialog aria-labelledby="auth-title"><form id="auth"><h2 id="auth-title">Sign in</h2><input type="email" autocomplete="username" placeholder="Email" aria-label="Email" required>
+<input type="password" autocomplete="current-password" minlength="8" placeholder="Password · 8+ characters" aria-label="Password" required>
 <input placeholder="Display name" aria-label="Display name" maxlength="32" hidden>
 <button>Continue</button><button type="button" id="switch">Create account</button>
 <button type="button" id="close">Cancel</button><div role="alert"></div></form></dialog>

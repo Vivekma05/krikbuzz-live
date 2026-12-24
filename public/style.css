@@ -11,7 +11,11 @@ button,input{font:inherit;border:1px solid #d7e1e7;padding:10px 13px;border-radi
 button{cursor:pointer;font-weight:700;background:white;color:var(--ink);font-size:14px}
 button:hover,button[aria-pressed=true],form button:first-of-type,form button:last-of-type,#account{background:var(--lime);border-color:var(--lime)}
 button:disabled{opacity:.7;cursor:default}
-:focus-visible{outline:3px solid #eb821e;outline-offset:2px}
+:focus-visible{outline:3px solid #006956;outline-offset:2px}
+header :focus-visible{outline-color:var(--lime)}
+.skip{position:fixed;top:8px;left:10px;z-index:2;background:white;color:var(--ink);padding:10px;border-radius:8px}
+.skip:not(:focus){transform:translateY(-150%)}
+.snapshot{display:block;margin-top:6px;font-size:13px;color:var(--green);font-weight:600}
 input{min-width:0;width:100%;flex:1}
 .eyebrow{font-size:12px;letter-spacing:1px;font-weight:800;margin:20px 0 12px;flex-wrap:wrap}
 #connection{background:#d2f4e7;color:#00634f;border-radius:8px;padding:5px 10px}

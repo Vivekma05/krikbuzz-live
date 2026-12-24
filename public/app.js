@@ -23,6 +23,12 @@ async function request(path, body) {
   const data = await response.json()
   if (response.status === 401) logout()
   if (!response.ok) throw Error(data.error || 'Request failed')
+  if (path==='ask') {
+    const seq = response.headers.get('X-Krikbuzz-Seq')
+    const innings = Number(response.headers.get('X-Krikbuzz-Innings'))
+    const team = response.headers.get('X-Krikbuzz-Team')
+    if (seq && innings && team) data.context = team+' · '+inningsLabel(innings)+' · Delivery '+seq
+  }
   return data
 }
 
@@ -36,7 +42,8 @@ function node(tag, text, cls='') {
 function badge(b) {
   const el = node('span', b.event, 'badge')
   el.dataset.event = b.event
-  el.setAttribute('aria-label', ({Wd:'Wide',Nb:'No ball',W:'Wicket'})[b.event] || b.event+' runs')
+  el.setAttribute('role','img')
+  el.setAttribute('aria-label', ({Wd:'Wide',Nb:'No ball',W:'Wicket',1:'1 run'})[b.event] || b.event+' runs')
   return el
 }
 
@@ -56,12 +63,20 @@ function inningsLabel(id) {
   return 'Cycle '+Math.ceil(id/2)+' · Innings '+(id%2 || 2)+'/2'
 }
 
+function setText(selector, text) {
+  const el = $(selector)
+  if (el.textContent!==text) el.textContent = text
+}
+
 function render() {
   const b = cache[0]
   if (!b) return
-  $('#innings').textContent = inningsLabel(b.innings)
+  setText('#innings', inningsLabel(b.innings))
   $('#teams').replaceChildren(b.team+' ',node('small','vs'),b.team==='India'?' Australia':' India')
-  $('#score').replaceChildren(b.total+'/'+b.wickets,node('small',b.score.overs+' / 5 overs'))
+  if ($('#score').dataset.seq!==String(b.seq)) {
+    $('#score').dataset.seq = b.seq
+    $('#score').replaceChildren(b.total+'/'+b.wickets,node('small',b.score.overs+' / 5 overs'))
+  }
   $('#rate').textContent = 'CRR '+b.score.runRate.toFixed(2)+'   ·   Over '+b.over+'   ·   '+b.overRuns+' runs'
   $('#strip').replaceChildren(...cache.filter(x=>x.innings===b.innings && x.over===b.over).reverse().map(badge))
   const batting = Object.entries(b.scores)
@@ -82,7 +97,7 @@ function render() {
 }
 
 function paintPick() {
-  $('#pick').textContent = picked ? 'Your pick · '+picked+' runs' : ''
+  setText('#pick', picked ? 'Your pick · '+picked+' runs' : '')
   for (const button of choices) {
     button.disabled = !!picked || !connected || !target
     button.setAttribute('aria-pressed',String(picked===button.textContent))
@@ -130,7 +145,7 @@ function handle(msg, ws) {
     if (b) { b.commentary = msg.text; render() }
   } else if (msg.type==='state') {
     connected = true
-    $('#connection').textContent = '● LIVE'
+    setText('#connection','● LIVE')
     updatePick(msg.nextOver)
     paintPick()
     rows('#leaders',msg.leaderboard.map((x,i)=>[(i+1)+'. '+x.name,x.points+' pts']),
@@ -167,7 +182,7 @@ async function connect() {
     connected = false
     windowKey = null
     paintPick()
-    $('#connection').textContent = 'Offline · retrying'
+    setText('#connection','Offline · retrying')
     setTimeout(connect,1500)
   }
 }
@@ -196,11 +211,21 @@ $('#account').onclick = async ()=>{
 }
 $('#close').onclick = ()=>dialog.close()
 const [email,password,username] = $('#auth').querySelectorAll('input')
+function authMode(signup) {
+  username.hidden = !signup
+  username.required = signup
+  password.autocomplete = signup?'new-password':'current-password'
+  $('#auth h2').textContent = signup?'Create account':'Sign in'
+  $('#switch').textContent = signup?'Sign in':'Create account'
+  $('#auth div').textContent = ''
+}
 $('#switch').onclick = ()=>{
-  username.hidden = !username.hidden
-  username.required = !username.hidden
-  $('#auth h2').textContent = username.hidden?'Sign in':'Create account'
-  $('#switch').textContent = username.hidden?'Create account':'Sign in'
+  authMode(username.hidden)
+  email.focus()
+}
+dialog.onclose = ()=>{
+  $('#auth').reset()
+  authMode(false)
 }
 $('#auth').onsubmit = async e=>{
   e.preventDefault()
@@ -210,8 +235,6 @@ $('#auth').onsubmit = async e=>{
     localStorage.session = JSON.stringify(session)
     account()
     dialog.close()
-    e.target.reset()
-    $('#auth div').textContent = ''
   } catch(error) { $('#auth div').textContent = error.message }
 }
 $('#chat').onsubmit = async e=>{
@@ -222,12 +245,19 @@ $('#chat').onsubmit = async e=>{
     e.target.reset()
   } catch(error) { fail(error) }
 }
+let latestQuestion = 0
 $('#ask').onsubmit = async e=>{
   e.preventDefault()
+  const id = ++latestQuestion
   $('#answer').textContent = 'Checking the scorecard…'
   try {
-    $('#answer').textContent = (await request('ask',{question:$('#ask input').value})).answer
-  } catch(error) { $('#answer').textContent = error.message }
+    const {answer,context} = await request('ask',{question:$('#ask input').value})
+    if (id!==latestQuestion) return
+    $('#answer').replaceChildren(answer)
+    if (context) $('#answer').append(node('span',context,'snapshot'))
+  } catch(error) {
+    if (id===latestQuestion) $('#answer').textContent = error.message
+  }
 }
 render()
 account()

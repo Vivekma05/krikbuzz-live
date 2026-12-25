@@ -138,6 +138,8 @@ Use JSON request bodies. Signup, login and Ask are public. Send `Authorization: 
 
 A ball frame contains type `ball`, seq, ts (Unix seconds), innings, over, event, runs (delivery including extras), wicket, legal, batter, scores, overRuns and cumulative score with runs, wickets, legalBalls, overs and runRate. Commentary can initially be null. Separate `commentary` frames reference that ball by seq. `chat` uses message IDs. `state` carries nextOver, leaderboard, latest summary and lastBall. Only advance the cursor for ball frames. Chat joins include the latest 40 messages.
 
+Returning browsers include an optional `sinceTs` with the original timestamp of the delivery at `since`. If that delivery is missing or has a different timestamp after a restore, the server first sends a `reset` frame. Discard the stale cache, adopt the frame's `since` value and process the new timeline. This starts up to 36 balls behind the current head. Matching cursors still receive every missed delivery. Sequence-only clients retain the original protocol and never receive this frame.
+
 Ask returns the same JSON body shape even when no deliveries exist. For a nonempty innings, `X-Krikbuzz-Team`, `X-Krikbuzz-Innings` and `X-Krikbuzz-Seq` refer to the last stored ball when the server took the snapshot. The browser labels the answer with that team, cycle, innings and delivery. If multiple questions are in flight, only the latest submission can update the answer.
 
 ## Walkthrough

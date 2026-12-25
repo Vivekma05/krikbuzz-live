@@ -100,6 +100,42 @@ async def smoke():
                 assert await page.locator('#alerts').is_hidden()
                 assert not errors, errors
                 print('Worker 403 handled without an alert, live updates continue')
+            restored = create(temp+'/restored.db', 0, worker=False)
+            first = deliver(restored[DB], '4')
+            async with TestServer(restored) as demo:
+                page = await browser.new_page(service_workers='block')
+                page.set_default_timeout(8000)
+                page.on('pageerror',lambda e: errors.append(str(e)))
+                await page.goto(str(demo.make_url('/')))
+                await page.wait_for_selector('#score[data-seq="1"]')
+                await page.close()
+                for _ in range(300):
+                    deliver(restored[DB], '1')
+                page = await browser.new_page(service_workers='block')
+                page.set_default_timeout(8000)
+                page.on('pageerror',lambda e: errors.append(str(e)))
+                await page.goto(str(demo.make_url('/')))
+                await page.wait_for_selector('#connection:has-text("LIVE")')
+                await page.evaluate('b => localStorage.match = JSON.stringify([b])', first)
+                await page.reload()
+                await page.wait_for_selector('#connection:has-text("LIVE")')
+                assert await page.evaluate('JSON.parse(localStorage.match).map(b=>b.seq)') == list(range(301,265,-1))
+                for value in ('broken JSON', '[]', '[{"seq":301}]'):
+                    await page.evaluate('s => localStorage.match = s', value)
+                    await page.reload()
+                    await page.wait_for_selector('#score[data-seq="301"]')
+                for seq in (301, 901):
+                    stale = dict(first, seq=seq, ts=1)
+                    await page.evaluate('b => localStorage.match = JSON.stringify([b])', stale)
+                    await page.reload()
+                    await page.wait_for_selector('#connection:has-text("LIVE")')
+                    assert await page.evaluate('JSON.parse(localStorage.match).map(b=>b.seq)') == list(range(301,265,-1))
+                    assert await page.locator('#feed .row').count() == 36
+                deliver(restored[DB], '2')
+                await page.wait_for_selector('#score[data-seq="302"]')
+                assert not errors, errors
+                await page.close()
+                print('Long replay, corrupt cache, restored timeline and live resumption passed')
             cycle = create(temp+'/cycle.db',0)
             pending, release = asyncio.Event(), asyncio.Event()
 

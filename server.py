@@ -301,8 +301,24 @@ async def stream(ws,app,cursor):
 async def socket(r):
     check(r.query.get('matchId')=='demo',404,'Unknown match')
     cursor = since(r)
+    # Browsers can identify the exact cached delivery. A restored database
+    # may already have reused its sequence for a different delivery.
+    reset = False
+    if 'sinceTs' in r.query:
+        try:
+            stamp = float(r.query['sinceTs'])
+        except ValueError:
+            raise Problem(400, 'Invalid cursor timestamp')
+        check(cursor > 0 and 0 < stamp < float('inf'))
+        db = r.app[DB]
+        row = db.execute('SELECT data FROM balls WHERE seq=?', (cursor,)).fetchone()
+        if not row or decode_ball(row[0])['ts'] != stamp:
+            reset = True
+            cursor = max(0, latest(db).get('seq', 0) - 36)
     ws = web.WebSocketResponse(heartbeat=20,max_msg_size=1024)
     await ws.prepare(r)
+    if reset:
+        await ws.send_json(dict(type='reset', since=cursor))
     r.app[SOCKETS].add(ws)
     writer = asyncio.create_task(stream(ws,r.app,cursor))
     try:

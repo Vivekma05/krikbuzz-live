@@ -1,4 +1,4 @@
-const version = 'krikbuzz-v4'
+const version = 'krikbuzz-v5'
 const shell = ['/','/style.css','/app.js','/icon.svg','/manifest.webmanifest']
 self.addEventListener('install',e=>e.waitUntil(caches.open(version).then(c=>c.addAll(shell))))
 self.addEventListener('activate',e=>e.waitUntil((async()=>{

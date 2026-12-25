@@ -52,6 +52,10 @@ For example, a fan who last received 42 reconnects with `/ws?matchId=demo&since=
 
 The browser discards duplicates and closes the socket on a sequence gap. It retries after 1.5 seconds using its last contiguous ball. A first visit normally starts 36 balls behind the head. The browser retains up to 36 balls in local storage and [sw.js](public/sw.js) caches the app shell for offline reload. Only ball frames advance the cursor. Chat resumes with up to 40 recent messages. The server also rechecks commentary for the last 36 deliveries through the reconnect cursor.
 
+For a cached reconnect, the browser includes the last ball's Unix timestamp as `sinceTs`. One indexed lookup checks whether the sequence still identifies that delivery. An absent or mismatched row triggers a reset to the latest 36 deliveries. This check detects a replaced cursor after a database restore. It cannot prove that earlier history is identical. Clients using only `since` retain ordered replay without this check.
+
+The browser processes each replay frame in order and keeps the latest 36 balls in memory. It updates the DOM and local storage at the first state frame or on disconnect, avoiding repeated layout and storage writes while catching up. Subsequent live deliveries render immediately.
+
 ## AI and chat boundaries
 
 - The standard server trains a 32-hidden-unit neural network on the examples in [match_language.py](match_language.py) once per process. At each ambiguous word the model scores the vocabulary given the event or detail context and two previous words. The decoder restricts sampling to valid continuations and seeds the sampler with the sequence for reproducible retries within the same model version. Names and numbers come from the stored snapshot. Inference runs in a thread outside the scoring transaction when no optional provider selection is accepted. Vocabulary coverage is bounded by the examples. Add examples and grounding tests when extending the event set.

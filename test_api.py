@@ -181,6 +181,24 @@ class Contract(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.receive(ws,'ball'))['seq'],expected)
             await ws.close()
 
+    async def test_timestamped_reconnect_after_restore(self):
+        origin = '/ws?matchId=demo&since='
+        for invalid in ('0&sinceTs=1', '1&sinceTs=nan', '1&sinceTs=inf', '1&sinceTs=bad'):
+            self.assertEqual((await self.client.get(origin+invalid)).status, 400)
+        async with self.client.ws_connect(origin+'80&sinceTs=1') as ws:
+            self.assertEqual(await ws.receive_json(), {'type':'reset', 'since':0})
+            self.assertEqual((await ws.receive_json())['type'], 'state')
+        balls = [deliver(self.db, '1') for _ in range(140)]
+        for cursor in (100, 170):
+            async with self.client.ws_connect(origin+str(cursor)+'&sinceTs=1') as ws:
+                self.assertEqual(await ws.receive_json(), {'type':'reset', 'since':104})
+                for seq in range(105,141):
+                    self.assertEqual((await ws.receive_json())['seq'], seq)
+        async with self.client.ws_connect(origin+'1&sinceTs='+str(balls[0]['ts'])) as ws:
+            for seq in range(2,141):
+                frame = await ws.receive_json()
+                self.assertEqual((frame['type'], frame['seq']), ('ball', seq))
+
     async def test_slow_provider_does_not_block(self):
         started, release = asyncio.Event(), asyncio.Event()
 

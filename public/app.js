@@ -3,8 +3,15 @@ const $ = selector => document.querySelector(selector)
 const base = '/api/matches/demo/'
 const dialog = $('dialog')
 const choices = [...document.querySelectorAll('.choices button')]
-const cache = JSON.parse(localStorage.match || '[]')
-let session = JSON.parse(localStorage.session || 'null')
+function readSaved(key) {
+  try { return JSON.parse(localStorage.getItem(key)) } catch { return null }
+}
+const saved = readSaved('match')
+const cache = Array.isArray(saved) && saved.length<=36 && saved.every((b,i)=>
+  b?.type==='ball' && b.matchId==='demo' && Number.isSafeInteger(b.seq) && b.seq>0 &&
+  b.seq===saved[0].seq-i && Number.isFinite(b.ts) && b.ts>0 && b.scores &&
+  Number.isFinite(b.score?.runRate)) ? saved : []
+let session = readSaved('session')
 let cursor = cache[0]?.seq || 0
 let windowKey, target, picked, toast, connected = false, chatId = 0
 
@@ -93,7 +100,7 @@ function render() {
     }
     return [row]
   }))
-  localStorage.match = JSON.stringify(cache)
+  try { localStorage.match = JSON.stringify(cache) } catch { /* Live view still works. */ }
 }
 
 function paintPick() {
@@ -131,19 +138,49 @@ for (const button of choices) button.onclick = async () => {
   } catch(e) { fail(e) }
 }
 
+let replayDirty = false
+function renderDelivery() {
+  // Process every sequence, but paint the replay just once at the state boundary.
+  if (connected) render()
+  else replayDirty = true
+}
+function flushReplay() {
+  if (replayDirty) render()
+  replayDirty = false
+}
+
 function handle(msg, ws) {
-  if (msg.type==='ball') {
+  if (msg.type==='reset') {
+    cursor = msg.since
+    cache.length = 0
+    try { localStorage.removeItem('match') } catch {}
+    chatId = 0
+    target = picked = windowKey = null
+    latestQuestion++
+    $('#messages').textContent = 'Start the conversation.'
+    $('#answer').textContent = 'Try “run rate” or “last ball”.'
+    $('#summary').hidden = true
+    $('#innings').textContent = ''
+    $('#teams').replaceChildren('India ',node('small','vs'),' Australia')
+    delete $('#score').dataset.seq
+    $('#score').textContent = '—'
+    $('#strip').replaceChildren()
+    for (const id of ['#rate','#feed','#batting']) $(id).textContent = 'Waiting for the first ball'
+    setText('#connection','Refreshing scorecard…')
+    paintPick()
+  } else if (msg.type==='ball') {
     if (msg.seq<=cursor) return
     if (msg.seq!==cursor+1) return ws.close()
     cursor = msg.seq
     cache.unshift(msg)
     cache.splice(36)
-    render()
+    renderDelivery()
     if (msg.wicket && connected && !$('#alerts').hidden && localStorage.alerts==='yes') notify(msg).catch(fail)
   } else if (msg.type==='commentary') {
     const b = cache.find(x=>x.seq===msg.seq)
-    if (b) { b.commentary = msg.text; render() }
+    if (b && b.commentary!==msg.text) { b.commentary = msg.text; renderDelivery() }
   } else if (msg.type==='state') {
+    flushReplay()
     connected = true
     setText('#connection','● LIVE')
     updatePick(msg.nextOver)
@@ -176,9 +213,10 @@ async function connect() {
     } catch { /* the socket retries independently */ }
   }
   const ws = new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+
-    '/ws?matchId=demo&since='+cursor)
+    '/ws?matchId=demo&since='+cursor+(cache.length ? '&sinceTs='+cache[0].ts : ''))
   ws.onmessage = e=>handle(JSON.parse(e.data),ws)
   ws.onclose = () => {
+    flushReplay()
     connected = false
     windowKey = null
     paintPick()
